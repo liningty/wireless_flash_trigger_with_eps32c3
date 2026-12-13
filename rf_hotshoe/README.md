@@ -1,0 +1,168 @@
+# 神牛 CH14 热靴引闪器（ESP32-C3）
+
+把相机热靴的同步触点接到开发板，由 ESP32-C3 直接发神牛 X 系列 2.4 GHz 射频，控制 **A–F 六组**，每组可设：
+
+- **手动**：1/1 … 1/512
+- **TTL**：灯体显示 TTL + 固定曝光档位（无相机测光，见下文）
+- **关闭**：该组待机，不参与触发
+
+当前两只灯的建议分配：**A 组 V860 II，B 组 AD200 Pro II，CH14，ID OFF**。C–F 默认为关闭，可随时启用。
+
+屏幕是板载 2.0 寸 240×320 触摸屏。相机快门 → 光耦 → GPIO18 → 射频触发。触发帧常驻射频 SRAM，实测热靴边沿到触发帧起点约 0.2–0.4 ms；兼容模式（准备/触发/释放）约 10 ms。
+
+> 这是实验性项目，不是经过认证的无线发射机。仅在本地法规允许的条件下使用。
+
+## 和上一版的关系
+
+| 工程 | 作用 |
+| --- | --- |
+| `../yinshanqi` | 旧版：GPIO18 干接点 → X2T → 灯，带 Wi-Fi 网页面板 |
+| `../rf_ch14_lab` | 固定 CH14 的射频实验，提供串口和简化触摸调光 |
+| **本工程** | 产品版：屏幕 UI + 直接射频 + 热靴同步 + 功率控制 + NVS |
+
+上一版 `rf_ch14_lab` 刷完后屏幕不亮，是因为它完全没有 ST7789 初始化代码。本工程在 `app_main()` 里先初始化屏幕、背光和启动页，再初始化射频。
+
+## 硬件
+
+| 部件 | 说明 |
+| --- | --- |
+| 立创实战派 ESP32-C3 | 2.0 寸 240×320 ST7789 + FT6336 触摸，8 MB Flash |
+| PC817 光耦 + 330Ω + 1N4148 + 10k | 热靴同步输入，见 [接线文档](docs/wiring-nikon-hotshoe.md) |
+| 热靴转 PC 同步口适配器 | 例如尼康 AS-15，避免直接做热靴插脚 |
+| 神牛 V860 II / AD200 Pro II 等 | CH14、ID OFF；按需要设 A–F 组和手动/TTL |
+| USB 电源 | 充电宝或 USB 电源，不要从热靴取电 |
+
+接线、引脚选择和注意事项见 **[尼康热靴接线](docs/wiring-nikon-hotshoe.md)**。
+
+## 构建
+
+本机使用工程内自带的 ESP-IDF v5.5.5 精简工具链。注意 `export.sh` 会按 `PATH` 里的 `python3` 找虚拟环境，本机需要先把 Python 3.10 放到最前面。
+
+```sh
+cd /Users/wangziyu/home/logcode/yinshanqi/rf_hotshoe
+export PATH="/opt/homebrew/opt/python@3.10/bin:$PATH"
+export IDF_TOOLS_PATH="$PWD/.toolchain/tools"
+export IDF_COMPONENT_MANAGER=0
+source .toolchain/lean/esp-idf-v5.5.5/export.sh
+
+idf.py set-target esp32c3   # 只需一次
+idf.py build
+```
+
+`.toolchain` 是指向 `../rf_ch14_lab/.toolchain` 的软链接，避免复制 3 GB 工具链。也可以用自己的 ESP-IDF v5.5.5，但 `espsdrtx` 的私有 PHY 代码对版本敏感，建议固定 5.5.5。
+
+## 烧录
+
+开发板通过 CH343P 串口下载，端口通常是 `/dev/cu.wchusbserial57930077641`。本工程使用 **2 MB app 分区**（`partitions.csv`，8 MB Flash），第一次刷入需要同时写分区表：
+
+```sh
+idf.py -p /dev/cu.wchusbserial57930077641 -b 460800 partition-table-flash app-flash
+idf.py -p /dev/cu.wchusbserial57930077641 monitor
+```
+
+之后只改应用时：
+
+```sh
+idf.py -p /dev/cu.wchusbserial57930077641 -b 460800 app-flash
+```
+
+如果换了新板、或想恢复完整出厂布局，用完整 `flash`（会写 bootloader + 新分区表 + 应用）：
+
+```sh
+idf.py -p /dev/cu.wchusbserial57930077641 -b 460800 flash
+```
+
+分区表只改了 app 大小（`0x10000` 起 2 MB），NVS 仍在 `0x9000`、phy 仍在 `0xf000`，旧设置不会丢。
+
+自动下载失败时，按住 BOOT、短按 RESET、松开 BOOT 再试。监视器用 `Ctrl+]` 退出。
+
+## 上手
+
+1. 灯体设 **CH14**、**ID OFF**；按灯的实际分配设 A–F 组（V860 II 设 A，AD200 Pro II 设 B）。
+2. 开发板上电，屏幕先显示启动页，约 1 秒后显示首页。
+3. 首页六格显示 A–F 的模式和档位，右上角保留设置和频道入口。
+4. 点组卡片打开详情，也可以从卡片横滑打开相邻组。组内继续左右滑动可切换 A–F，单击档位才会保存并下发功率。
+5. 点“试闪”或“连拍”发送完整准备、试闪、解除准备序列。热靴快门的快速或完整序列仍在设置里单独选择。
+6. 接上热靴光耦，按相机快门，状态变“已引闪”，计数加一。
+
+界面说明和全部页面截图见 **[UI 重新规划](docs/ui-design.md)**。
+
+### 首页
+
+![首页](docs/ui/home.png)
+
+### 组设置
+
+![A 组手动](docs/ui/group_a.png)
+
+![B 组 TTL](docs/ui/group_b_ttl.png)
+
+## 串口命令
+
+串口 115200，命令用于没有触摸屏或现场排查：
+
+```text
+STATUS              查看频道、A-F 模式/档位、热靴电平、触发计数
+FIRE                发一次 CH14 广播触发
+SYNC                模拟一次热靴下降沿
+POWER A 1/128       设置 A 组档位；若该组关闭则同时切到手动
+POWER F 1/512       设置 F 组档位（F 需灯体支持）
+MODE B TTL          把 B 组设为 TTL（仅 A-C 允许）
+MODE C OFF          关闭 C 组（发 0xB1=1 + 0xBC=0xFF）
+CH 14               切换频道并重新调谐
+GAP 1               准备帧与触发帧间隔 1/5/20 ms
+SEQ FAST / SEQ FULL 热靴快门使用快速序列 / 完整序列
+HS ON / HS OFF      开/关热靴输入
+BURST 3 500         3 次，间隔 500 ms
+STOP                停止连拍
+HELP                命令列表
+```
+
+## 协议与实现
+
+- 频道：CH1–CH32 频点表来自 XPro II FCC 表；CH14 = 2434.5 MHz。基带 I/Q 与载波无关，改频道只需 `espsdrtx_tune()`。
+- 短帧：`AA AA AA AA ID ID ID ID D5 <cmd>`；ID OFF = `C3 68`。`0x11` 准备、`0x09` 触发、`0x21` 释放。
+- 长帧：`... A9 <group> <key> <value>`；A–F 对应 `0x0A`–`0x0F`，ALL 为 `0x50`。
+- 手动：`0xB1=1` + `0xBC=<档位>`；关闭：`0xB1=1` + `0xBC=0xFF`；TTL：`0xB1=0` + `0xB9=<档位>`。档位单位 0.1 EV（0=1/1，70=1/128，90=1/512）。
+- 触发序列（默认快速模式）：触发帧 ×2，间隔 2 ms；触发帧在开机/下发功率后常驻射频 SRAM，热靴边沿到发帧约 0.2–0.4 ms。
+- 兼容模式：准备帧 → 1 ms → 触发帧 ×2 → 5 ms → 释放帧 ×2，约 10 ms。串口 `SEQ FULL` 切换，`SEQ FAST` 切回。
+- 模式/档位在修改时或开机时下发，不在每次快门时下发，避免增加同步延迟。
+- **TTL 不是相机测光**：本板只读热靴中央同步触点，读不到尼康 iTTL 数据。`0xB1=0` 让灯显示 TTL，`0xB9` 是固定曝光档位；真实 TTL 需要 X2T/X3 或额外的 iTTL 读取。
+- **D–F 仅手动**：神牛规范里 TTL/M 只到 A–C；F 组本身需要 X3 时代灯体支持，V860 II 通常只到 A–E。
+- ID 固定 OFF：V860 II 没有 ID 菜单，预生成波形也只覆盖 ID OFF。
+- 本工程不再运行 Wi-Fi：`espsdrtx_begin()` 会接管 PHY，SoftAP 网页面板无法同时工作。
+
+## 代码结构
+
+| 文件 | 内容 |
+| --- | --- |
+| `main/main.c` | 启动顺序：设置 → 屏幕 → 射频 → 热靴 → 串口 |
+| `main/settings.c` | NVS 设置、功率档位解析 |
+| `main/rf_link.c` | 射频任务、触发序列、功率下发、连拍 |
+| `main/hotshoe.c` | GPIO18 下降沿、20 ms 消抖、热靴计数 |
+| `main/board_ui.c` | ST7789/FT6336 初始化、页面分发、背光 |
+| `main/ui_view.c` | 240×320 条带渲染和触摸命中 |
+| `main/godox_property.c` | 功率长帧 I/Q 生成 |
+| `main/ch14_packed.bin` | 准备/触发/释放三帧，已按射频 bank 格式打包 |
+| `partitions.csv` | 2 MB app 分区表 |
+| `components/espsdrtx` | ESP32-C3 私有 PHY 发射（GPL-3.0） |
+
+## 已知限制
+
+- 只支持 **ID OFF**。
+- 只做发射，不做接收/扫描；参考项目 `Godox-S3-Trigger` 的现场 CH/ID 扫描需要 RX PHY，本工程未移植。
+- 没有灯端确认；屏幕计数是“已下发”的次数。
+- 没有提示音；ES8311 初始化涉及 eFuse，先保证触发链路。
+- 2 MB app 分区当前约 51% 空闲；继续加功能仍建议压缩字体/波形。
+- 热靴输入是相机干接点，不读取 iTTL；相机闪光模式要设为填充式/手动，使用机械快门。
+- TTL 只是“灯体模式 + 固定 0xB9 档位”，没有相机测光；D–F 只能手动；F 组需要灯体支持。
+- 默认快速模式只发触发帧；如果某只灯对单发触发帧不响应，用串口 `SEQ FULL` 切到完整 TEST 序列。
+
+## 资料与许可
+
+- [神牛 X1T 空口协议](https://gist.github.com/bitDealer/ff95e33d8c73db18498bf548afc280cc)
+- [Godox Flash Radio 协议整理](https://github.com/mildsunrise/godox-flash-radio)
+- [Godox-S3-Trigger](https://github.com/gqetugts-boop/Godox-S3-Trigger)（GPL-3.0-or-later，本工程参考其功率/组别编码和 5 帧时序）
+- [X1T-S CC2500 帧分析](https://marsik.codeberg.page/godox-olympus-protocol-article/)
+- [立创实战派 ESP32-C3 文档](https://wiki.lckfb.com/zh-hans/szpi-esp32c3/)
+- `espsdrtx` 为 GPL-3.0；`components/espsdrtx/LICENSE` 保留原许可证。

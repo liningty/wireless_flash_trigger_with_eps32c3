@@ -1,0 +1,15 @@
+menu "Yinshanqi flash trigger"
+    config YINSHANQI_DRY_RUN
+        bool "Simulate triggering without driving GPIO18"
+        default n
+        help
+            Use this for testing the interfaces with no electrical output.
+            Both builds start disarmed.
+
+    config YINSHANQI_WIRED_LIGHTS
+        bool "Display dual wired sync instead of the X2T radio bridge"
+        default n
+        help
+            Select this when two isolated outputs are wired to the flashes'
+            sync inputs. Both modes use the same GPIO18 pulse.
+endmenu

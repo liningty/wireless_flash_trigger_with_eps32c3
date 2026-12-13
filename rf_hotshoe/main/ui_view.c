@@ -1,0 +1,648 @@
+#include "ui_view.h"
+
+#include <stddef.h>
+#include <stdio.h>
+
+#include "ui_font.h"
+
+#define RGB(r, g, b) ((uint16_t)((((r) & 0xf8) << 8) | (((g) & 0xfc) << 3) | ((b) >> 3)))
+#define BG     RGB(13, 21, 28)
+#define CARD   RGB(24, 38, 48)
+#define RAISED RGB(39, 57, 68)
+#define DIVIDE RGB(63, 82, 94)
+#define WHITE  RGB(241, 248, 250)
+#define MUTED  RGB(173, 194, 204)
+#define MINT   RGB(126, 242, 201)
+#define AMBER  RGB(255, 198, 130)
+#define RED    RGB(255, 153, 158)
+
+typedef struct { int x, y, w, h; } box_t;
+typedef struct { int top; uint16_t *pixels; } strip_t;
+typedef enum { SMALL, MEDIUM, LARGE } size_tier_t;
+
+static const box_t ch_pill = {116, 10, 64, 26};
+static const box_t settings_btn = {186, 10, 42, 26};
+static const box_t back_btn = {176, 10, 52, 26};
+static const box_t status_card = {12, 46, 216, 78};
+static const box_t test_btn = {10, 252, 148, 48};
+static const box_t burst_btn = {168, 252, 62, 48};
+
+static const uint8_t attenuation_list[] = {0, 10, 20, 30, 40, 50, 60, 70, 80, 90};
+
+static box_t group_tile(int index)
+{
+    return (box_t){10 + (index % 3) * 76, 130 + (index / 3) * 60, 68, 54};
+}
+
+static box_t mode_box(int index)
+{
+    return (box_t){10 + index * 76, 52, 68, 40};
+}
+
+static box_t level_cell(int index)
+{
+    return (box_t){12 + (index % 2) * 114, 124 + (index / 2) * 37, 102, 34};
+}
+
+static box_t settings_row(int index)
+{
+    return (box_t){12, 50 + index * 38, 216, 34};
+}
+
+static box_t channel_minus(void) { return (box_t){30, 180, 70, 60}; }
+static box_t channel_plus(void) { return (box_t){140, 180, 70, 60}; }
+static box_t channel_preset(int index) { return (box_t){12 + index * 54, 256, 48, 36}; }
+
+static box_t burst_count_card(void) { return (box_t){12, 60, 216, 56}; }
+static box_t burst_interval_card(void) { return (box_t){12, 128, 216, 56}; }
+static box_t burst_minus(void) { return (box_t){150, 72, 34, 32}; }
+static box_t burst_plus(void) { return (box_t){188, 72, 34, 32}; }
+static box_t burst_int_minus(void) { return (box_t){150, 140, 34, 32}; }
+static box_t burst_int_plus(void) { return (box_t){188, 140, 34, 32}; }
+static box_t burst_start_btn(void) { return (box_t){12, 232, 216, 44}; }
+
+static bool contains(box_t box, int x, int y)
+{
+    return x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h;
+}
+
+static void fill(const strip_t *strip, box_t box, uint16_t color)
+{
+    const int top = box.y > strip->top ? box.y : strip->top;
+    const int end = box.y + box.h;
+    const int bottom = end < strip->top + UI_STRIP ? end : strip->top + UI_STRIP;
+    const uint16_t wire = __builtin_bswap16(color);
+    for (int y = top; y < bottom; ++y) {
+        uint16_t *dst = strip->pixels + (y - strip->top) * UI_WIDTH + box.x;
+        for (int x = 0; x < box.w; ++x) {
+            dst[x] = wire;
+        }
+    }
+}
+
+static void rounded(const strip_t *strip, box_t box, uint16_t color)
+{
+    static const uint8_t corners[] = {4, 2, 1, 1};
+    const int edge = sizeof(corners);
+    fill(strip, (box_t){box.x, box.y + edge, box.w, box.h - 2 * edge}, color);
+    for (int row = 0; row < edge; ++row) {
+        const int cut = corners[row];
+        fill(strip, (box_t){box.x + cut, box.y + row, box.w - 2 * cut, 1}, color);
+        fill(strip, (box_t){box.x + cut, box.y + box.h - row - 1, box.w - 2 * cut, 1}, color);
+    }
+}
+
+typedef struct { int width, height, stride; const uint8_t *glyphs; } font_t;
+static const font_t fonts[] = {
+    {14, 17, 4, &font_14[0][0]},
+    {18, 22, 5, &font_18[0][0]},
+    {22, 27, 6, &font_22[0][0]},
+};
+
+static uint16_t utf8_next(const char **text)
+{
+    const unsigned char *s = (const unsigned char *)*text;
+    uint16_t code = *s++;
+    if (code >= 0xe0 && code < 0xf0 && s[0] && s[1]) {
+        code = (uint16_t)(((code & 15) << 12) | ((s[0] & 63) << 6) | (s[1] & 63));
+        s += 2;
+    } else if (code >= 0xc0 && code < 0xe0 && s[0]) {
+        code = (uint16_t)(((code & 31) << 6) | (s[0] & 63));
+        ++s;
+    }
+    *text = (const char *)s;
+    return code;
+}
+
+static const uint8_t *glyph(const font_t *font, uint16_t code)
+{
+    size_t low = 0, high = sizeof(font_codes) / sizeof(font_codes[0]);
+    while (low < high) {
+        const size_t middle = low + (high - low) / 2;
+        if (font_codes[middle] < code) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    if (low == sizeof(font_codes) / sizeof(font_codes[0]) || font_codes[low] != code) {
+        low = FONT_FALLBACK;
+    }
+    return font->glyphs + low * (1 + font->height * font->stride);
+}
+
+static int text_width(const char *text, size_tier_t size)
+{
+    int width = 0;
+    while (*text) {
+        width += *glyph(&fonts[size], utf8_next(&text));
+    }
+    return width;
+}
+
+static uint16_t mix(uint16_t background, uint16_t foreground, unsigned opacity)
+{
+    const unsigned rest = 3 - opacity;
+    const unsigned red = ((background >> 11) * rest + (foreground >> 11) * opacity + 1) / 3;
+    const unsigned green = (((background >> 5) & 63) * rest + ((foreground >> 5) & 63) * opacity + 1) / 3;
+    const unsigned blue = ((background & 31) * rest + (foreground & 31) * opacity + 1) / 3;
+    return (uint16_t)(red << 11 | green << 5 | blue);
+}
+
+static void text_at(const strip_t *strip, int x, int y, size_tier_t size, const char *text, uint16_t ink)
+{
+    const font_t *font = &fonts[size];
+    if (y >= strip->top + UI_STRIP || y + font->height <= strip->top) {
+        return;
+    }
+    for (; *text && x < UI_WIDTH;) {
+        const uint8_t *bitmap = glyph(font, utf8_next(&text));
+        const int advance = *bitmap++;
+        for (int row = 0; row < font->height; ++row) {
+            if (y + row < strip->top || y + row >= strip->top + UI_STRIP) {
+                continue;
+            }
+            uint16_t *dst = strip->pixels + (y + row - strip->top) * UI_WIDTH;
+            const uint8_t *source = bitmap + row * font->stride;
+            for (int col = 0; col < font->width && x + col < UI_WIDTH; ++col) {
+                if (x + col < 0) {
+                    continue;
+                }
+                const unsigned alpha = (source[col / 4] >> ((3 - col % 4) * 2)) & 3;
+                if (alpha) {
+                    dst[x + col] = __builtin_bswap16(alpha == 3 ? ink :
+                        mix(__builtin_bswap16(dst[x + col]), ink, alpha));
+                }
+            }
+        }
+        x += advance;
+    }
+}
+
+static void text_right(const strip_t *strip, int right, int y, size_tier_t size,
+                       const char *text, uint16_t ink)
+{
+    text_at(strip, right - text_width(text, size), y, size, text, ink);
+}
+
+static void text_in(const strip_t *strip, box_t box, const char *caption, size_tier_t size, uint16_t ink)
+{
+    const int x = box.x + (box.w - text_width(caption, size)) / 2;
+    const int y = box.y + (box.h - fonts[size].height) / 2;
+    text_at(strip, x, y, size, caption, ink);
+}
+
+static void button(const strip_t *strip, box_t box, const char *caption,
+                   size_tier_t size, uint16_t surface, uint16_t ink)
+{
+    rounded(strip, box, surface);
+    text_in(strip, box, caption, size, ink);
+}
+
+static const char *mode_label(uint8_t mode)
+{
+    return mode == GROUP_MODE_M ? "手动" : mode == GROUP_MODE_TTL ? "TTL" : "关闭";
+}
+
+static uint16_t mode_color(uint8_t mode)
+{
+    return mode == GROUP_MODE_M ? MINT : mode == GROUP_MODE_TTL ? AMBER : MUTED;
+}
+
+static int level_count(uint8_t group)
+{
+    return settings_power_limit(group) / 10 + 1;
+}
+
+static uint16_t state_accent(const ui_model_t *model, const char **title, const char **subtitle)
+{
+    if (model->rf.failed) {
+        *title = "射频故障";
+        *subtitle = model->rf.error[0] ? model->rf.error : "请重启设备";
+        return RED;
+    }
+    if (!model->rf.ready) {
+        *title = "射频启动中";
+        *subtitle = "第一次启动约需一秒";
+        return AMBER;
+    }
+    if (!model->settings.hotshoe) {
+        *title = "热靴已关闭";
+        *subtitle = "在设置中重新开启";
+        return MUTED;
+    }
+    if (model->rf.fires && model->now_us - model->rf.last_fire_us < 700000) {
+        *title = "已引闪";
+        *subtitle = "热靴同步 · 闪光已发出";
+        return MINT;
+    }
+    *title = "热靴就绪";
+    *subtitle = "等待相机快门";
+    return MINT;
+}
+
+static void header(const strip_t *strip, const ui_model_t *model, bool home)
+{
+    if (!home) {
+        button(strip, back_btn, "返回", SMALL, CARD, MUTED);
+        return;
+    }
+    text_at(strip, 12, 8, LARGE, "神牛引闪", WHITE);
+    char channel[8];
+    snprintf(channel, sizeof(channel), "CH%02u", (unsigned)model->settings.channel);
+    button(strip, ch_pill, channel, SMALL, CARD, MINT);
+    button(strip, settings_btn, "设置", SMALL, CARD, MUTED);
+}
+
+static void status_card_render(const strip_t *strip, const ui_model_t *model)
+{
+    const char *title;
+    const char *subtitle;
+    const uint16_t accent = state_accent(model, &title, &subtitle);
+
+    rounded(strip, status_card, CARD);
+    fill(strip, (box_t){status_card.x, status_card.y + 8, 3, status_card.h - 16}, accent);
+    text_at(strip, 26, 54, LARGE, title, accent);
+
+    uint16_t sub_ink = MUTED;
+    if (model->notice_active) {
+        subtitle = model->notice;
+        sub_ink = MINT;
+    }
+    text_at(strip, 26, 84, SMALL, subtitle, sub_ink);
+
+    char detail[64];
+    if (model->rf.failed) {
+        snprintf(detail, sizeof(detail), "CH%02u · 组 A-F", (unsigned)model->settings.channel);
+    } else if (model->rf.hotshoe_fires) {
+        snprintf(detail, sizeof(detail), "热靴触发 %lu 次 · 上次 %lu.%lums",
+                 (unsigned long)model->rf.hotshoe_fires,
+                 (unsigned long)(model->rf.last_hotshoe_latency_us / 1000),
+                 (unsigned long)((model->rf.last_hotshoe_latency_us % 1000) / 100));
+    } else {
+        snprintf(detail, sizeof(detail), "热靴触发 0 次 · GPIO18");
+    }
+    text_at(strip, 26, 104, SMALL, detail, MUTED);
+}
+
+static void group_tile_render(const strip_t *strip, const ui_model_t *model, int index)
+{
+    const group_setting_t *group = &model->settings.groups[index];
+    const box_t tile = group_tile(index);
+    const uint16_t accent = mode_color(group->mode);
+    rounded(strip, tile, CARD);
+
+    char letter[2] = {(char)('A' + index), 0};
+    text_at(strip, tile.x + 7, tile.y + 4, LARGE, letter, accent);
+    text_at(strip, tile.x + 30, tile.y + 9, SMALL, mode_label(group->mode), accent);
+    if (group->mode == GROUP_MODE_OFF) {
+        text_at(strip, tile.x + 7, tile.y + 32, SMALL, "不参与", MUTED);
+    } else {
+        text_at(strip, tile.x + 7, tile.y + 32, SMALL,
+                settings_power_label(group->level), WHITE);
+    }
+}
+
+static void home_page(const strip_t *strip, const ui_model_t *model)
+{
+    status_card_render(strip, model);
+    for (int index = 0; index < GROUP_COUNT; ++index) {
+        group_tile_render(strip, model, index);
+    }
+
+    const bool can_fire = model->rf.ready && !model->rf.burst_running;
+    button(strip, test_btn, "试闪", LARGE, can_fire ? MINT : CARD, can_fire ? BG : MUTED);
+    if (model->rf.burst_running) {
+        button(strip, burst_btn, "停止", MEDIUM, AMBER, BG);
+    } else {
+        button(strip, burst_btn, "连拍", MEDIUM, CARD, MUTED);
+    }
+}
+
+static void group_page(const strip_t *strip, const ui_model_t *model)
+{
+    char title[8];
+    snprintf(title, sizeof(title), "%c 组", (char)('A' + model->group));
+    text_at(strip, 12, 8, LARGE, title, WHITE);
+    text_in(strip, (box_t){75, 10, 91, 26}, "< A-F >", SMALL, MUTED);
+
+    const group_setting_t *group = &model->settings.groups[model->group];
+    static const char *const captions[] = {"手动", "TTL", "关闭"};
+    for (int index = 0; index < 3; ++index) {
+        const bool selected = group->mode == (uint8_t)(index == 0 ? GROUP_MODE_M :
+            index == 1 ? GROUP_MODE_TTL : GROUP_MODE_OFF);
+        const bool ttl_blocked = index == 1 && model->group > 2;
+        const uint16_t surface = selected ? mode_color(group->mode) : CARD;
+        const uint16_t ink = selected ? BG : ttl_blocked ? MUTED : WHITE;
+        button(strip, mode_box(index), captions[index], MEDIUM, surface, ink);
+    }
+
+    const char *hint = group->mode == GROUP_MODE_M ? "手动功率 · 点选立即下发" :
+                       group->mode == GROUP_MODE_TTL ? "TTL 固定档位 · 无相机测光" :
+                       "关闭 · 该组不参与引闪";
+    text_at(strip, 12, 100, SMALL, hint, MUTED);
+
+    if (group->mode == GROUP_MODE_OFF) {
+        rounded(strip, (box_t){12, 124, 216, 120}, CARD);
+        text_in(strip, (box_t){12, 146, 216, 30}, "该组已关闭", LARGE, MUTED);
+        text_in(strip, (box_t){12, 182, 216, 24}, "点上方“手动”启用", SMALL, MUTED);
+        button(strip, (box_t){50, 210, 140, 26}, "重新启用", SMALL, RAISED, WHITE);
+        return;
+    }
+
+    const int count = level_count(model->group + 1);
+    for (int index = 0; index < count; ++index) {
+        const bool selected = attenuation_list[index] == group->level;
+        button(strip, level_cell(index), settings_power_label(attenuation_list[index]),
+               MEDIUM, selected ? MINT : CARD, selected ? BG : WHITE);
+    }
+}
+
+static void burst_page(const strip_t *strip, const ui_model_t *model)
+{
+    text_at(strip, 12, 8, LARGE, "连拍设置", WHITE);
+    text_at(strip, 12, 40, SMALL, "按固定间隔触发多次试闪", MUTED);
+
+    rounded(strip, burst_count_card(), CARD);
+    text_at(strip, 24, 74, SMALL, "次数", MUTED);
+    char value[12];
+    snprintf(value, sizeof(value), "%u", (unsigned)model->burst_count);
+    text_in(strip, (box_t){84, 68, 56, 36}, value, LARGE, MINT);
+    button(strip, burst_minus(), "-", MEDIUM, RAISED, WHITE);
+    button(strip, burst_plus(), "+", MEDIUM, RAISED, WHITE);
+
+    rounded(strip, burst_interval_card(), CARD);
+    text_at(strip, 24, 142, SMALL, "间隔", MUTED);
+    snprintf(value, sizeof(value), "%u.%us", (unsigned)(model->burst_interval_ms / 1000),
+             (unsigned)((model->burst_interval_ms % 1000) / 100));
+    text_in(strip, (box_t){78, 136, 68, 36}, value, LARGE, MINT);
+    button(strip, burst_int_minus(), "-", MEDIUM, RAISED, WHITE);
+    button(strip, burst_int_plus(), "+", MEDIUM, RAISED, WHITE);
+
+    char summary[48];
+    snprintf(summary, sizeof(summary), "共 %u 次，间隔 %u ms",
+             (unsigned)model->burst_count, (unsigned)model->burst_interval_ms);
+    text_at(strip, 12, 198, SMALL, summary, MUTED);
+
+    if (model->rf.burst_running) {
+        button(strip, burst_start_btn(), "停止连拍", LARGE, AMBER, BG);
+    } else {
+        button(strip, burst_start_btn(), "开始连拍", LARGE,
+               model->rf.ready ? MINT : CARD, model->rf.ready ? BG : MUTED);
+    }
+    text_at(strip, 12, 292, SMALL, "连拍期间热靴仍可触发", MUTED);
+}
+
+static void settings_page(const strip_t *strip, const ui_model_t *model)
+{
+    text_at(strip, 12, 8, LARGE, "设置", WHITE);
+
+    static const char *const labels[] = {
+        "频道", "触发序列", "热靴触发", "同步间隔", "屏幕亮度", "开机下发", "恢复默认",
+    };
+    static const char *const brightness[] = {"低", "中", "高"};
+    for (int row = 0; row < 7; ++row) {
+        rounded(strip, settings_row(row), CARD);
+        text_at(strip, 22, settings_row(row).y + 8, SMALL, labels[row], WHITE);
+        char value[16];
+        uint16_t ink = MUTED;
+        switch (row) {
+        case 0:
+            snprintf(value, sizeof(value), "CH%02u", (unsigned)model->settings.channel);
+            ink = MINT;
+            break;
+        case 1:
+            snprintf(value, sizeof(value), "%s", model->settings.full_sequence ? "兼容" : "快速");
+            ink = model->settings.full_sequence ? AMBER : MINT;
+            break;
+        case 2:
+            snprintf(value, sizeof(value), "%s", model->settings.hotshoe ? "开" : "关");
+            ink = model->settings.hotshoe ? MINT : MUTED;
+            break;
+        case 3:
+            snprintf(value, sizeof(value), "%u ms", (unsigned)model->settings.sync_gap_ms);
+            break;
+        case 4:
+            snprintf(value, sizeof(value), "%s", brightness[model->settings.brightness]);
+            break;
+        case 5:
+            snprintf(value, sizeof(value), "%s", model->settings.boot_apply_power ? "开" : "关");
+            ink = model->settings.boot_apply_power ? MINT : MUTED;
+            break;
+        default:
+            snprintf(value, sizeof(value), ">");
+            ink = RED;
+            break;
+        }
+        text_right(strip, 216, settings_row(row).y + 8, SMALL, value, ink);
+    }
+}
+
+static void channel_page(const strip_t *strip, const ui_model_t *model)
+{
+    text_at(strip, 12, 8, LARGE, "频道", WHITE);
+    text_at(strip, 12, 40, SMALL, "灯体也要设为同一频道", MUTED);
+
+    rounded(strip, (box_t){60, 76, 120, 82}, CARD);
+    text_at(strip, 78, 86, SMALL, "CH", MUTED);
+    char value[8];
+    snprintf(value, sizeof(value), "%02u", (unsigned)model->settings.channel);
+    text_in(strip, (box_t){60, 104, 120, 46}, value, LARGE, MINT);
+
+    button(strip, channel_minus(), "-", LARGE, RAISED, WHITE);
+    button(strip, channel_plus(), "+", LARGE, RAISED, WHITE);
+    static const uint8_t presets[] = {8, 14, 22, 30};
+    for (int index = 0; index < 4; ++index) {
+        char label[8];
+        snprintf(label, sizeof(label), "%u", (unsigned)presets[index]);
+        const bool current = presets[index] == model->settings.channel;
+        button(strip, channel_preset(index), label, MEDIUM, current ? MINT : CARD,
+               current ? BG : WHITE);
+    }
+}
+
+static void reset_page(const strip_t *strip)
+{
+    text_at(strip, 12, 8, LARGE, "恢复默认", WHITE);
+    text_at(strip, 12, 76, LARGE, "恢复出厂设置？", WHITE);
+    text_at(strip, 12, 120, SMALL, "频道 CH14，A/B 手动 1/128", MUTED);
+    text_at(strip, 12, 140, SMALL, "C-F 关闭，热靴开启，亮度高", MUTED);
+    button(strip, (box_t){12, 200, 100, 44}, "取消", MEDIUM, CARD, WHITE);
+    button(strip, (box_t){128, 200, 100, 44}, "恢复", MEDIUM, RED, BG);
+}
+
+void ui_render_strip(const ui_model_t *model, int top, uint16_t *pixels)
+{
+    const strip_t strip = {top, pixels};
+    fill(&strip, (box_t){0, top, UI_WIDTH, UI_STRIP}, BG);
+    header(&strip, model, model->page == PAGE_HOME);
+    switch (model->page) {
+    case PAGE_HOME:
+        home_page(&strip, model);
+        break;
+    case PAGE_GROUP:
+        group_page(&strip, model);
+        break;
+    case PAGE_BURST:
+        burst_page(&strip, model);
+        break;
+    case PAGE_SETTINGS:
+        settings_page(&strip, model);
+        break;
+    case PAGE_CHANNEL:
+        channel_page(&strip, model);
+        break;
+    case PAGE_RESET:
+        reset_page(&strip);
+        break;
+    }
+}
+
+void ui_render_splash(int top, uint16_t *pixels)
+{
+    const strip_t strip = {top, pixels};
+    fill(&strip, (box_t){0, top, UI_WIDTH, UI_STRIP}, BG);
+    if (top < 140) {
+        fill(&strip, (box_t){12, 128, 216, 2}, MINT);
+    }
+    text_at(&strip, 26, 132, LARGE, "神牛引闪", WHITE);
+    text_at(&strip, 26, 168, SMALL, "CH14 · 热靴同步", MUTED);
+    text_in(&strip, (box_t){12, 220, 216, 28}, "正在启动", SMALL, MINT);
+}
+
+ui_event_t ui_view_touch(const ui_model_t *model, int x, int y)
+{
+    if (model->page != PAGE_HOME && contains(back_btn, x, y)) {
+        return (ui_event_t){ACT_BACK, 0};
+    }
+
+    switch (model->page) {
+    case PAGE_HOME:
+        if (contains(ch_pill, x, y)) {
+            return (ui_event_t){ACT_CHANNEL_OPEN, 0};
+        }
+        if (contains(settings_btn, x, y)) {
+            return (ui_event_t){ACT_SETTINGS_OPEN, 0};
+        }
+        for (int index = 0; index < GROUP_COUNT; ++index) {
+            if (contains(group_tile(index), x, y)) {
+                return (ui_event_t){ACT_GROUP_SELECT, index};
+            }
+        }
+        if (contains(test_btn, x, y)) {
+            return (ui_event_t){ACT_TEST, 0};
+        }
+        if (contains(burst_btn, x, y)) {
+            return (ui_event_t){model->rf.burst_running ? ACT_BURST_STOP : ACT_BURST_OPEN, 0};
+        }
+        break;
+
+    case PAGE_GROUP: {
+        const group_setting_t *group = &model->settings.groups[model->group];
+        if (contains(mode_box(0), x, y)) {
+            return (ui_event_t){ACT_MODE_M, 0};
+        }
+        if (contains(mode_box(1), x, y)) {
+            return (ui_event_t){ACT_MODE_TTL, 0};
+        }
+        if (contains(mode_box(2), x, y)) {
+            return (ui_event_t){ACT_MODE_OFF, 0};
+        }
+        if (group->mode == GROUP_MODE_OFF) {
+            if (contains((box_t){50, 210, 140, 26}, x, y)) {
+                return (ui_event_t){ACT_MODE_M, 0};
+            }
+            break;
+        }
+        for (int index = 0; index < level_count(model->group + 1); ++index) {
+            if (contains(level_cell(index), x, y)) {
+                return (ui_event_t){ACT_LEVEL_SELECT, index};
+            }
+        }
+        break;
+    }
+
+    case PAGE_BURST:
+        if (contains(burst_minus(), x, y)) {
+            return (ui_event_t){ACT_BURST_MINUS, 0};
+        }
+        if (contains(burst_plus(), x, y)) {
+            return (ui_event_t){ACT_BURST_PLUS, 0};
+        }
+        if (contains(burst_int_minus(), x, y)) {
+            return (ui_event_t){ACT_BURST_INT_MINUS, 0};
+        }
+        if (contains(burst_int_plus(), x, y)) {
+            return (ui_event_t){ACT_BURST_INT_PLUS, 0};
+        }
+        if (contains(burst_start_btn(), x, y)) {
+            return (ui_event_t){model->rf.burst_running ? ACT_BURST_STOP : ACT_BURST_START, 0};
+        }
+        break;
+
+    case PAGE_SETTINGS:
+        for (int row = 0; row < 7; ++row) {
+            if (!contains(settings_row(row), x, y)) {
+                continue;
+            }
+            switch (row) {
+            case 0: return (ui_event_t){ACT_CHANNEL_OPEN, 1};
+            case 1: return (ui_event_t){ACT_SEQ_TOGGLE, 0};
+            case 2: return (ui_event_t){ACT_HS_TOGGLE, 0};
+            case 3: return (ui_event_t){ACT_GAP_CYCLE, 0};
+            case 4: return (ui_event_t){ACT_BRIGHTNESS_CYCLE, 0};
+            case 5: return (ui_event_t){ACT_BOOT_POWER_TOGGLE, 0};
+            default: return (ui_event_t){ACT_RESET_OPEN, 0};
+            }
+        }
+        break;
+
+    case PAGE_CHANNEL:
+        if (contains(channel_minus(), x, y)) {
+            return (ui_event_t){ACT_CH_MINUS, 0};
+        }
+        if (contains(channel_plus(), x, y)) {
+            return (ui_event_t){ACT_CH_PLUS, 0};
+        }
+        for (int index = 0; index < 4; ++index) {
+            if (contains(channel_preset(index), x, y)) {
+                static const uint8_t presets[] = {8, 14, 22, 30};
+                return (ui_event_t){ACT_CH_SET, presets[index]};
+            }
+        }
+        break;
+
+    case PAGE_RESET:
+        if (contains((box_t){12, 200, 100, 44}, x, y)) {
+            return (ui_event_t){ACT_BACK, 0};
+        }
+        if (contains((box_t){128, 200, 100, 44}, x, y)) {
+            return (ui_event_t){ACT_RESET_CONFIRM, 0};
+        }
+        break;
+    }
+    return (ui_event_t){ACT_NONE, 0};
+}
+
+ui_event_t ui_view_gesture(const ui_model_t *model, int x0, int y0, int x1, int y1)
+{
+    const int dx = x1 - x0;
+    const int dy = y1 - y0;
+    const ui_event_t start = ui_view_touch(model, x0, y0);
+    if ((dx >= 36 || dx <= -36) && dy >= -34 && dy <= 34) {
+        int group = -1;
+        if (model->page == PAGE_GROUP && start.action != ACT_BACK) {
+            group = model->group;
+        } else if (model->page == PAGE_HOME && start.action == ACT_GROUP_SELECT) {
+            group = start.arg;
+        }
+        if (group >= 0) {
+            group += dx < 0 ? 1 : -1;
+            if (group >= 0 && group < GROUP_COUNT) return (ui_event_t){ACT_GROUP_SELECT, group};
+        }
+        return (ui_event_t){ACT_NONE, 0};
+    }
+    if (dx > 18 || dx < -18 || dy > 18 || dy < -18) return (ui_event_t){ACT_NONE, 0};
+    const ui_event_t end = ui_view_touch(model, x1, y1);
+    return start.action == end.action && start.arg == end.arg ? end : (ui_event_t){ACT_NONE, 0};
+}

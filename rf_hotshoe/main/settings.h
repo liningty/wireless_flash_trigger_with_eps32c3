@@ -1,0 +1,49 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+
+/* Attenuation / TTL level is stored in tenths of a stop below full power:
+ * 0 = 1/1, 10 = 1/2, ... 70 = 1/128, 80 = 1/256, 90 = 1/512. */
+enum {
+    GROUP_COUNT = 6,
+    GROUP_MODE_OFF = 0,
+    GROUP_MODE_M = 1,
+    GROUP_MODE_TTL = 2,
+    POWER_LIMIT = 90,
+};
+
+typedef struct {
+    uint8_t mode;   /* GROUP_MODE_* */
+    uint8_t level;  /* 0..90 */
+} group_setting_t;
+
+typedef struct {
+    group_setting_t groups[GROUP_COUNT]; /* A..F */
+    uint8_t channel;                     /* 1..32, default 14 */
+    uint8_t hotshoe;                     /* 1 = camera sync input enabled */
+    uint8_t brightness;                  /* 0 low, 1 medium, 2 high */
+    uint8_t sync_gap_ms;                 /* 1, 5 or 20 ms */
+    uint8_t full_sequence;               /* 1 = prepare/trigger/release */
+    uint8_t burst_count;                 /* 1..9 */
+    uint16_t burst_interval_ms;          /* 200..5000 */
+    uint8_t boot_apply_power;            /* 1 = push groups at boot */
+} settings_t;
+
+typedef struct {
+    settings_t values;
+    uint32_t revision;
+    bool persistent;
+} settings_snapshot_t;
+
+void settings_defaults(settings_t *out);
+esp_err_t settings_init(void);
+settings_snapshot_t settings_get(void);
+esp_err_t settings_save(const settings_t *next, uint32_t expected_revision);
+
+uint8_t settings_power_limit(uint8_t group); /* 1 = A, 6 = F */
+const char *settings_power_label(uint8_t attenuation);
+const char *settings_mode_label(uint8_t mode);
+bool settings_parse_power(const char *text, uint8_t *attenuation);

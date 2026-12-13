@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0d151c">
+<title>引闪控制台 · ESP32-C3</title>
+<style>
+:root{color-scheme:dark;--bg:#0d151c;--card:#15222c;--edge:#283a46;--text:#f1f7f9;--muted:#a7bbc6;--mint:#84f0cb;--amber:#ffc482;--red:#ff9a9b;font-family:system-ui,-apple-system,"PingFang SC",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 85% 0%,#153435 0%,transparent 46%),var(--bg);color:var(--text)}
+main{width:min(100% - 36px,1000px);margin:0 auto;padding:56px 0 40px}
+header{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-bottom:32px}
+.brand{display:flex;gap:15px;align-items:center}
+.mark{display:grid;place-items:center;width:47px;height:47px;border:1px solid #4a8078;background:#1c393b;color:var(--mint);border-radius:13px;font-size:25px;font-weight:800}
+h1,h2,p{margin:0}
+h1{font-size:clamp(25px,5vw,37px);letter-spacing:.02em}
+.kicker{color:var(--muted);font-size:13px;margin-top:5px}
+.badge{display:flex;gap:8px;align-items:center;border:1px solid var(--edge);border-radius:99px;padding:7px 11px;color:var(--muted);font-size:13px;white-space:nowrap}
+.badge::before,.dot{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.badge.online{color:var(--mint)}
+.navigation{display:flex;align-items:center;gap:8px;margin-bottom:15px}
+.navigation button{min-width:72px;min-height:40px;font-size:14px}
+.navigation #quick-lock{margin-left:auto;color:var(--amber)}
+[hidden]{display:none!important}
+.grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(250px,1fr);gap:18px}
+.card{background:var(--card);border:1px solid var(--edge);border-radius:19px;min-width:0}
+.controls{padding:24px}
+.status{position:relative;overflow:hidden;border:1px solid #35515f;background:linear-gradient(115deg,#1d333d,#182930 70%);border-radius:14px;padding:21px 20px 18px;min-height:128px}
+.status::after{content:"";position:absolute;right:-28px;top:-58px;width:176px;height:176px;border:1px solid #5a817750;border-radius:100%;box-shadow:0 0 0 16px #5a81771a,0 0 0 33px #5a81770d;pointer-events:none}
+.status-head{color:var(--muted);font-size:12px;display:flex;align-items:center;gap:8px}
+.status h2{font-size:36px;margin:5px 0;position:relative;z-index:1}
+.status.ready h2{color:var(--mint)}
+.status.countdown h2,.status.cooldown h2{color:var(--amber)}
+.status.fault h2{color:var(--red)}
+#detail{color:var(--muted);line-height:1.55;font-size:13px;position:relative;z-index:1}
+.channel-area{display:grid;grid-template-columns:1fr auto;align-items:end;gap:8px 10px;margin-top:17px}
+.channel-area .form-status{grid-column:1/-1;margin-top:0;font-size:12px}
+.channel-area + .delay{padding-top:15px}
+section h2{font-size:16px}
+.delay{padding:24px 0 19px}
+.options{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px}
+button{font:inherit;line-height:1.35;font-weight:650;cursor:pointer;border:1px solid var(--edge);border-radius:9px;background:#20313d;color:var(--text);min-height:44px;padding:8px}
+button[aria-pressed=true]{color:var(--mint);border-color:#619f91;background:#23413f}
+button:disabled{opacity:.48;cursor:default}
+button:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+button:not(:disabled):hover{filter:brightness(1.13)}
+.actions{display:grid;grid-template-columns:minmax(85px,1fr) 1.7fr;gap:10px}
+.fire{background:var(--mint);color:#102a24;border-color:var(--mint);font-size:18px;min-height:57px}
+#message{min-height:22px;margin-top:12px;line-height:1.5;font-size:13px;color:var(--muted)}
+.aside{padding:23px;display:flex;flex-direction:column;gap:17px}
+.receiver{display:flex;align-items:center;gap:12px;border:1px solid var(--edge);border-radius:11px;padding:13px}
+.group{min-width:36px;height:36px;display:grid;place-items:center;color:var(--mint);background:#22403f;border-radius:8px;font-size:16px;font-weight:750}
+.receiver strong{display:block}
+.receiver small{display:block;color:var(--muted);margin-top:2px;line-height:1.4}
+dl{margin:0;font-size:13px}
+dl div{display:flex;justify-content:space-between;gap:10px;border-top:1px solid var(--edge);padding:10px 0}
+dt{color:var(--muted)}
+dd{margin:0;font-variant-numeric:tabular-nums;text-align:right}
+.note{font-size:12px;color:var(--muted);line-height:1.65;margin-top:auto}
+.form-card{padding:24px;max-width:665px}
+.form-card h2{font-size:21px;margin-bottom:8px}
+.form-card .note{font-size:13px;line-height:1.7}
+.fields{display:grid;gap:16px;margin:22px 0}
+.fields.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.field{display:grid;gap:7px;color:var(--muted);font-size:14px}
+.field small{font-size:12px}
+input:not([type=checkbox]),select{width:100%;min-height:44px;border:1px solid var(--edge);border-radius:9px;background:#20313d;color:var(--text);padding:8px;font:inherit}
+.check{display:flex;align-items:center;gap:8px;min-height:40px;color:var(--text)}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--mint)}
+.form-status{color:var(--muted);line-height:1.55;margin-top:12px;font-size:13px;min-height:20px}
+.save{padding-inline:18px;border-color:#619f91;color:var(--mint)}
+@media(max-width:690px){main{padding:25px 0 28px}header{margin-bottom:22px}.grid{grid-template-columns:1fr}.controls,.aside{padding:17px}.status{padding:17px}.status h2{font-size:32px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="brand"><span class="mark" aria-hidden="true">ϟ</span><div><h1>引闪控制台</h1><p class="kicker" id="link-mode">立创实战派 ESP32-C3 · 神牛 X2T</p></div></div>
+  <span class="badge" id="connection">正在连接</span>
+</header>
+<nav class="navigation" aria-label="控制台页面">
+  <button type="button" data-page="flash" aria-pressed="true">引闪</button>
+  <button type="button" data-page="pair" aria-pressed="false">配对</button>
+  <button type="button" data-page="settings" aria-pressed="false">设置</button>
+  <button type="button" id="quick-lock" hidden>锁定 / 取消</button>
+</nav>
+<div class="grid" id="flash-page">
+  <section class="card controls" aria-label="本机引闪控制">
+    <div class="status" id="status"><p class="status-head"><span class="dot"></span>引闪状态</p><h2 id="state">正在连接</h2><p id="detail">读取开发板状态</p></div>
+    <form id="channel-form" class="channel-area">
+      <label class="field">无线频道 <select id="quick-channel" required></select></label>
+      <button type="submit" class="save" id="save-channel" disabled>保存频道</button>
+      <p class="form-status" id="channel-result" role="status">请在 X2T 和接收灯上设置同一频道。</p>
+    </form>
+    <div class="delay"><h2>触发延时</h2><div class="options" role="group" aria-label="触发延时">
+      <button type="button" data-delay="0" aria-pressed="true">立即</button>
+      <button type="button" data-delay="1" aria-pressed="false">1 秒</button>
+      <button type="button" data-delay="3" aria-pressed="false">3 秒</button>
+      <button type="button" data-delay="5" aria-pressed="false">5 秒</button>
+    </div></div>
+    <div class="actions">
+      <button type="button" id="arm" disabled>解锁</button>
+      <button type="button" class="fire" id="fire" disabled>试闪一次</button>
+    </div>
+    <p id="message" role="status" aria-live="polite"></p>
+  </section>
+  <section class="card aside" aria-label="接收灯设置">
+    <h2>接收灯配置参考</h2>
+    <div class="receiver"><span class="group" id="group-a">A</span><div><strong>神牛 AD200 Pro</strong><small id="receiver-a">无线接收 · 手动功率</small></div></div>
+    <div class="receiver"><span class="group" id="group-b">B</span><div><strong>神牛 V860 II</strong><small id="receiver-b">2.4 GHz 无线接收 · 手动功率</small></div></div>
+    <dl>
+      <div><dt>同步接口</dt><dd id="sync-interface">X2T · SYNC IN</dd></div>
+      <div><dt>功率记录</dt><dd id="power-summary">—</dd></div>
+      <div><dt>本机触发计数</dt><dd id="count">—</dd></div>
+    </dl>
+    <p class="note"><span id="setup-note">在 X2T 上设置频道、组别和功率。试闪会触发发射器上已开启的组。</span>计数表示本机发出触发请求，闪灯回电和接收情况请以灯具为准。</p>
+  </section>
+</div>
+<section id="pair-page" class="card form-card" hidden>
+  <h2>配对与单灯验证</h2>
+  <p id="pair-guide" class="note">将 X2T 设为 SYNC IN，两只灯设为 2.4 GHz 无线接收，分别用 A、B 组。把下面的频道和无线 ID 手动设到发射器和灯上。早期 V860 II 无 ID 选项时用 00（关闭）。</p>
+  <form id="pair-form">
+    <div class="fields two" id="radio-fields">
+      <label class="field">频道 <select id="channel" required></select></label>
+      <label class="field">无线 ID <input type="number" min="0" max="99" required id="radio-id"><small>0 表示关闭</small></label>
+    </div>
+    <div class="fields">
+      <label class="check"><input type="checkbox" id="verified-a">AD200 Pro 已单灯实测</label>
+      <label class="check"><input type="checkbox" id="verified-b">V860 II 已单灯实测</label>
+    </div>
+    <button type="submit" class="save" id="save-pair" disabled>保存配对记录</button>
+    <button type="button" id="test-link">去试闪</button>
+    <p class="form-status" id="pair-result" role="status">逐灯验证后再勾选。确认状态由你记录。</p>
+  </form>
+</section>
+<section id="settings-page" class="card form-card" hidden>
+  <h2>功率档位与默认延时</h2>
+  <p class="note">功率档位按整档列出。保存值是布光记录，请在 X2T 或灯体上同步手动设置。干接点执行试闪。</p>
+  <form id="settings-form">
+    <div class="fields two">
+      <label class="field">AD200 Pro <select id="power-a"></select><small>原版最低 1/256</small></label>
+      <label class="field">V860 II <select id="power-b"></select><small>最低 1/128</small></label>
+    </div>
+    <div class="fields">
+      <label class="field">默认延时 <select id="default-delay"><option value="0">立即</option><option value="1">1 秒</option><option value="3">3 秒</option><option value="5">5 秒</option></select></label>
+    </div>
+    <button type="submit" class="save" id="save-settings" disabled>保存设置</button>
+    <p class="form-status" id="settings-result" role="status"></p>
+  </form>
+</section>
+</main>
+<script>
+"use strict";
+const preview = location.protocol === "file:";
+const el = id => document.getElementById(id);
+const captions = {
+  locked:"待解锁", ready:"可以试闪", countdown:"准备引闪", pulse:"触发中", cooldown:"回电等待", fault:"输出故障"
+};
+let delay = 0, state = null, busy = false, pendingRefresh = false, sequence = 0;
+let simulated = {state:"locked", pulses:0, dryRun:true, token:"preview",
+  settings:{channel:1, radio_id:0, power_a:5, power_b:5, confirmed:0, delay:0, revision:1, persistent:false}};
+let armUntil = 0, deadline = 0, recycleUntil = 0;
+let wired = false;
+let previousDefault = -1;
+const edits = {channel:null, pair:null, settings:null};
+const stops = index => "1/" + (2 ** index);
+
+function simulate(action, changes) {
+  const now = Date.now();
+  if (simulated.state === "countdown" && now >= deadline && now < armUntil) {
+    simulated.state = "cooldown";
+    recycleUntil = now + 3500;
+    simulated.pulses++;
+  }
+  if (now >= armUntil) simulated.state = "locked";
+  else if (simulated.state === "cooldown" && now >= recycleUntil) simulated.state = "ready";
+  if (action === "arm" && simulated.state === "locked") {
+    armUntil = now + 60000;
+    simulated.state = now < recycleUntil ? "cooldown" : "ready";
+  }
+  if (action === "disarm") {
+    simulated.state = "locked";
+    armUntil = 0;
+  }
+  if (action === "fire" && simulated.state === "ready" && now + delay*1000 < armUntil) {
+    if (delay) {
+      simulated.state = "countdown";
+      deadline = now + delay*1000;
+    } else {
+      simulated.state = "cooldown";
+      recycleUntil = now + 3500;
+      simulated.pulses++;
+    }
+  }
+  if (action === "settings" && changes.revision === simulated.settings.revision) {
+    const old = simulated.settings;
+    simulated.settings = {...old, ...changes, revision:old.revision+1,
+      confirmed:changes.channel !== old.channel || changes.radio_id !== old.radio_id ? 0 : changes.confirmed};
+  }
+  const end = {ready:armUntil, countdown:deadline, cooldown:recycleUntil}[simulated.state] || now;
+  return {...simulated, remainingMs:Math.max(0,end-now)};
+}
+
+function render(snapshot) {
+  state = snapshot;
+  if (state && Boolean(state.wired) !== wired) {
+    wired = Boolean(state.wired);
+    el("link-mode").textContent = wired ? "立创实战派 ESP32-C3 · 双路有线同步" : "立创实战派 ESP32-C3 · 神牛 X2T";
+    el("group-a").textContent = wired ? "1" : "A";
+    el("group-b").textContent = wired ? "2" : "B";
+    el("receiver-a").textContent = wired ? "3.5 mm 同步线 · 灯上设置功率" : "无线接收 · 手动功率";
+    el("receiver-b").textContent = wired ? "2.5 mm 同步线 · 灯上设置功率" : "2.4 GHz 无线接收 · 手动功率";
+    el("sync-interface").textContent = wired ? "双路隔离干接点" : "X2T · SYNC IN";
+    el("setup-note").textContent = wired ? "试闪同时输出到两路同步接口，功率在灯体上设置。" : "在 X2T 上设置频道、组别和功率。试闪会触发发射器上已开启的组。";
+    el("channel-form").hidden = wired;
+    el("radio-fields").hidden = wired;
+    el("pair-guide").textContent = wired ? "将两路隔离同步线分别连到两只灯，设为手动并逐只试闪。"
+      : "将 X2T 设为 SYNC IN，两只灯设为 2.4 GHz 无线接收，分别用 A、B 组。把下面的频道和无线 ID 手动设到发射器和灯上。早期 V860 II 无 ID 选项时用 00（关闭）。";
+  }
+  const phase = state?.state;
+  el("connection").textContent = preview ? "本地预览" : state ? (state.dryRun ? "模拟模式" : "开发板在线") : "连接中断";
+  el("connection").classList.toggle("online", !!state);
+  el("status").className = "status " + (phase || "");
+  el("state").textContent = captions[phase] || "未连接";
+  const seconds = Math.ceil((state?.remainingMs || 0) / 1000);
+  const detail = {
+    locked:"解锁后可试闪，60 秒后自动锁定。",
+    ready:`距离自动锁定还有 ${seconds} 秒。`,
+    countdown:`${seconds} 秒后试闪，可锁定取消。`,
+    pulse:"干接点触发请求已发出。",
+    cooldown:`留出 ${seconds} 秒回电时间。`,
+    fault:"请断开外部线缆并检查输出电路。"
+  };
+  el("detail").textContent = detail[phase] || "请检查 ESP32-C3 的 Wi-Fi 连接。";
+  el("count").textContent = state ? state.pulses : "—";
+  el("arm").textContent = phase === "locked" || !phase ? "解锁" : "锁定";
+  el("arm").disabled = busy || !state || phase === "fault";
+  el("fire").disabled = busy || phase !== "ready";
+  el("quick-lock").hidden = !phase || phase === "locked" || phase === "fault";
+  el("quick-lock").disabled = busy;
+  el("quick-channel").disabled = busy || !state;
+  el("save-channel").disabled = busy || !state;
+  el("save-pair").disabled = busy || !state;
+  el("save-settings").disabled = busy || !state;
+  const saved = state?.settings;
+  if (!saved) return;
+  el("power-summary").textContent = stops(saved.power_a) + " / " + stops(saved.power_b);
+  if (previousDefault !== saved.delay) {
+    previousDefault = saved.delay;
+    selectDelay(saved.delay);
+  }
+  if (edits.channel === null) {
+    el("quick-channel").value = saved.channel;
+  }
+  if (edits.pair === null) {
+    el("channel").value = saved.channel;
+    el("radio-id").value = saved.radio_id;
+    el("verified-a").checked = Boolean(saved.confirmed & 1);
+    el("verified-b").checked = Boolean(saved.confirmed & 2);
+  }
+  if (edits.settings === null) {
+    el("power-a").value = saved.power_a;
+    el("power-b").value = saved.power_b;
+    el("default-delay").value = saved.delay;
+  }
+}
+
+async function request(action = "", changes) {
+  const id = ++sequence;
+  try {
+    if (preview) {
+      const conflict = changes && changes.revision !== simulated.settings.revision;
+      render(simulate(action, changes));
+      return conflict ? 409 : 200;
+    }
+    const suffix = action === "fire" ? "?delay=" + delay : "";
+    const response = await fetch(action ? "/api/" + action + suffix : "/api/status", {
+      cache:"no-store", signal:AbortSignal.timeout(3000),
+      ...(action ? {method:"POST", headers:{"X-Sync-Token":state.token}} : {}),
+      ...(changes ? {body:JSON.stringify(changes)} : {})
+    });
+    if (!response.ok && response.status !== 409) throw new Error("HTTP " + response.status);
+    const snapshot = await response.json();
+    if (id !== sequence) return;
+    render(snapshot);
+    if (response.status === 409 && action !== "settings") el("message").textContent = "当前状态无法执行，或剩余解锁时间不足。";
+    return response.status;
+  } catch {
+    if (id !== sequence) return;
+    render(null);
+    if (action) el("message").textContent = "未收到操作确认，请核对屏幕状态后再试。";
+  }
+}
+
+async function act(action) {
+  if (busy || !state) return;
+  busy = true;
+  render(state);
+  el("message").textContent = "";
+  await request(action);
+  busy = false;
+  render(state);
+}
+
+function selectDelay(value) {
+  delay = value;
+  document.querySelectorAll("[data-delay]").forEach(item => item.setAttribute("aria-pressed", String(Number(item.dataset.delay) === value)));
+}
+document.querySelectorAll("[data-delay]").forEach(button => button.addEventListener("click", () => selectDelay(Number(button.dataset.delay))));
+el("arm").addEventListener("click", () => act(state?.state === "locked" ? "arm" : "disarm"));
+el("fire").addEventListener("click", () => act("fire"));
+el("quick-lock").addEventListener("click", () => act("disarm"));
+
+function openPage(name) {
+  document.querySelectorAll("[data-page]").forEach(button => {
+    const selected = button.dataset.page === name;
+    button.setAttribute("aria-pressed", String(selected));
+    el(button.dataset.page + "-page").hidden = !selected;
+  });
+}
+document.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => openPage(button.dataset.page)));
+el("test-link").addEventListener("click", () => { openPage("flash"); el("arm").focus(); });
+
+for (const id of ["quick-channel","channel"]) {
+  for (let number = 1; number <= 32; number++) {
+    const option = document.createElement("option");
+    option.value = number;
+    option.textContent = "CH " + String(number).padStart(2,"0");
+    el(id).append(option);
+  }
+}
+
+for (const [id, limit] of [["power-a",8],["power-b",7]]) {
+  for (let index = 0; index <= 9; index++) {
+    const option = document.createElement("option");
+    option.value = index;
+    option.disabled = index > limit;
+    option.textContent = stops(index) + (option.disabled ? " · 此灯不支持" : "");
+    el(id).append(option);
+  }
+}
+
+for (const scope of ["channel","pair","settings"]) {
+  el(scope + "-form").addEventListener("input", () => {
+    if (edits[scope] === null && state?.settings) edits[scope] = state.settings.revision;
+  });
+  el(scope + "-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (busy || !state?.settings) return;
+    const current = state.settings;
+    const values = {...current, revision:edits[scope] ?? current.revision};
+    if (scope === "channel") {
+      values.channel = Number(el("quick-channel").value);
+    } else if (scope === "pair") {
+      values.channel = wired ? current.channel : Number(el("channel").value);
+      values.radio_id = wired ? current.radio_id : Number(el("radio-id").value);
+      values.confirmed = Number(el("verified-a").checked) + 2 * Number(el("verified-b").checked);
+    } else {
+      values.power_a = Number(el("power-a").value);
+      values.power_b = Number(el("power-b").value);
+      values.delay = Number(el("default-delay").value);
+    }
+    busy = true;
+    render(state);
+    const status = await request("settings", values);
+    busy = false;
+    if (status === 200 || status === 409) edits[scope] = null;
+    render(state);
+    let message;
+    if (status === 409) {
+      message = "另一端已更新，已载入最新设置。";
+    } else if (status !== 200) {
+      message = "保存失败，请检查连接后重试。";
+    } else if (scope === "channel") {
+      const channel = String(state.settings.channel).padStart(2,"0");
+      const location = state.settings.persistent ? "开发板" : "本次会话";
+      message = `CH ${channel} 已保存到${location}。请在 X2T 和接收灯上同步设置。`;
+    } else {
+      message = state.settings.persistent ? "已保存到开发板。" : "已保存到本次会话。";
+    }
+    el(scope + "-result").textContent = message;
+  });
+}
+
+async function refresh() {
+  if (busy || pendingRefresh) return;
+  pendingRefresh = true;
+  await request();
+  pendingRefresh = false;
+}
+refresh();
+setInterval(refresh, 350);
+</script>
+</body>
+</html>
