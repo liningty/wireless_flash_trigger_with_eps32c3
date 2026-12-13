@@ -156,44 +156,95 @@ static void notice(const char *text)
     notice_until = esp_timer_get_time() + INT64_C(1500000);
 }
 
-static void save(const settings_t *next)
+static bool save(const settings_t *next, const settings_snapshot_t *original)
 {
-    const uint32_t revision = settings_get().revision;
-    const esp_err_t err = settings_save(next, revision);
+    const esp_err_t err = settings_save(next, original->revision);
     if (err == ESP_OK) {
-        notice("已保存");
+        notice(original->persistent ? "已保存" : "仅本次有效");
     } else if (err == ESP_ERR_INVALID_STATE) {
         notice("设置已刷新");
     } else {
         notice("保存失败");
         ESP_LOGE(TAG, "settings: %s", esp_err_to_name(err));
     }
+    return err == ESP_OK;
 }
 
 static void apply_group(uint8_t group)
 {
-    const group_setting_t *setting = &settings_get().values.groups[group - 1];
+    const settings_snapshot_t saved = settings_get();
+    const group_setting_t *setting = &saved.values.groups[group - 1];
     char text[32];
     if (setting->mode == GROUP_MODE_OFF) {
         snprintf(text, sizeof(text), "%c 组已关闭", (char)('A' + group - 1));
     } else {
         snprintf(text, sizeof(text), "%c 组 %s %s", (char)('A' + group - 1),
                  settings_mode_label(setting->mode),
-                 settings_power_label(setting->level));
+                 settings_power_label(setting->mode == GROUP_MODE_MULTI ? saved.values.multi.level : setting->level));
     }
     rf_link_apply_group(group);
-    notice(text);
+    notice(saved.persistent ? text : "仅本次有效");
+}
+
+static uint8_t adjust(int value, int minimum, int maximum)
+{
+    return (uint8_t)(value < minimum ? minimum : value > maximum ? maximum : value);
+}
+
+static void edit_multi(int action)
+{
+    const int step = action > 0 ? 1 : -1;
+    const unsigned row = (unsigned)(action * step);
+    multi_setting_t *draft = &model.multi_edit;
+    if (row == 1) {
+        draft->level = adjust(draft->level - 10 * step, MULTI_POWER_MIN, POWER_LIMIT);
+    } else if (row == 3) {
+        draft->hz = adjust(draft->hz + step, 1, MULTI_HZ_MAX);
+    }
+    const uint8_t maximum = settings_multi_max_count(draft->level, draft->hz);
+    draft->count = adjust(draft->count + (row == 2 ? step : 0), 1, maximum);
 }
 
 static void dispatch(ui_event_t event)
 {
-    settings_t next = settings_get().values;
+    const settings_snapshot_t snapshot = settings_get();
+    settings_t next = snapshot.values;
     switch (event.action) {
     case ACT_TEST:
-        if (model.rf.ready && !model.rf.burst_running) {
-            if (!rf_link_fire(RF_SRC_UI)) notice("发射失败");
+        if (next.test_group && next.groups[next.test_group - 1].mode == GROUP_MODE_OFF) {
+            notice("该组已关闭");
+        } else if (model.rf.ready && !model.rf.burst_running && !model.rf.firing) {
+            if (!rf_link_test(RF_SRC_UI, next.test_group)) notice("发射失败");
         } else {
-            notice(model.rf.burst_running ? "连拍中" : "射频未就绪");
+            notice(model.rf.burst_running ? "连拍中" : model.rf.firing ? "发射中" : "射频未就绪");
+        }
+        break;
+    case ACT_TEST_SCOPE_OPEN:
+        back_page = PAGE_HOME;
+        model.page = PAGE_TEST_SCOPE;
+        break;
+    case ACT_TEST_SCOPE_SET:
+        next.test_group = (uint8_t)event.arg;
+        if (save(&next, &snapshot)) {
+            model.page = PAGE_HOME;
+            back_page = PAGE_HOME;
+        }
+        break;
+    case ACT_MULTI_OPEN:
+        model.multi_edit = next.multi;
+        back_page = PAGE_GROUP;
+        model.page = PAGE_MULTI;
+        break;
+    case ACT_MULTI_STEP:
+        edit_multi(event.arg);
+        break;
+    case ACT_MULTI_SAVE:
+        next.multi = model.multi_edit;
+        next.groups[AD200_PRO_II_GROUP - 1].mode = GROUP_MODE_MULTI;
+        if (save(&next, &snapshot)) {
+            apply_group(AD200_PRO_II_GROUP);
+            model.page = PAGE_GROUP;
+            back_page = PAGE_HOME;
         }
         break;
     case ACT_BURST_OPEN:
@@ -203,10 +254,13 @@ static void dispatch(ui_event_t event)
         model.page = PAGE_BURST;
         break;
     case ACT_BURST_START:
+        if (next.groups[AD200_PRO_II_GROUP - 1].mode == GROUP_MODE_MULTI) {
+            notice("Multi 已启用");
+            break;
+        }
         next.burst_count = model.burst_count;
         next.burst_interval_ms = model.burst_interval_ms;
-        save(&next);
-        rf_link_start_burst();
+        if (save(&next, &snapshot) && !rf_link_start_burst()) notice("发射失败");
         break;
     case ACT_BURST_STOP:
         rf_link_stop_burst();
@@ -260,8 +314,7 @@ static void dispatch(ui_event_t event)
     case ACT_MODE_M: {
         const uint8_t group = model.group + 1;
         next.groups[group - 1].mode = GROUP_MODE_M;
-        save(&next);
-        apply_group(group);
+        if (save(&next, &snapshot)) apply_group(group);
         break;
     }
     case ACT_MODE_TTL: {
@@ -271,15 +324,13 @@ static void dispatch(ui_event_t event)
             break;
         }
         next.groups[group - 1].mode = GROUP_MODE_TTL;
-        save(&next);
-        apply_group(group);
+        if (save(&next, &snapshot)) apply_group(group);
         break;
     }
     case ACT_MODE_OFF: {
         const uint8_t group = model.group + 1;
         next.groups[group - 1].mode = GROUP_MODE_OFF;
-        save(&next);
-        apply_group(group);
+        if (save(&next, &snapshot)) apply_group(group);
         break;
     }
     case ACT_LEVEL_SELECT: {
@@ -287,16 +338,17 @@ static void dispatch(ui_event_t event)
         const uint8_t group = model.group + 1;
         if (event.arg >= 0 && event.arg < settings_power_limit(group) / 10 + 1) {
             next.groups[group - 1].level = list[event.arg];
-            save(&next);
-            apply_group(group);
-            model.page = PAGE_HOME;
-            back_page = PAGE_HOME;
+            if (save(&next, &snapshot)) {
+                apply_group(group);
+                model.page = PAGE_HOME;
+                back_page = PAGE_HOME;
+            }
         }
         break;
     }
     case ACT_SEQ_TOGGLE:
         next.full_sequence = next.full_sequence ? 0 : 1;
-        save(&next);
+        save(&next, &snapshot);
         break;
     case ACT_CH_MINUS:
     case ACT_CH_PLUS: {
@@ -308,36 +360,36 @@ static void dispatch(ui_event_t event)
             channel = 1;
         }
         next.channel = (uint8_t)channel;
-        save(&next);
-        rf_link_set_channel(next.channel);
-        notice("频道已切换");
+        if (save(&next, &snapshot)) {
+            rf_link_set_channel(next.channel);
+            notice("频道已切换");
+        }
         break;
     }
     case ACT_CH_SET:
         if (event.arg >= 1 && event.arg <= 32) {
             next.channel = (uint8_t)event.arg;
-            save(&next);
-            rf_link_set_channel(next.channel);
-            notice("频道已切换");
+            if (save(&next, &snapshot)) {
+                rf_link_set_channel(next.channel);
+                notice("频道已切换");
+            }
         }
         break;
     case ACT_HS_TOGGLE:
         next.hotshoe = next.hotshoe ? 0 : 1;
-        save(&next);
-        hotshoe_set_enabled(next.hotshoe != 0);
+        if (save(&next, &snapshot)) hotshoe_set_enabled(next.hotshoe != 0);
         break;
     case ACT_GAP_CYCLE:
         next.sync_gap_ms = next.sync_gap_ms == 1 ? 5 : next.sync_gap_ms == 5 ? 20 : 1;
-        save(&next);
+        save(&next, &snapshot);
         break;
     case ACT_BRIGHTNESS_CYCLE:
         next.brightness = next.brightness == 2 ? 1 : next.brightness == 1 ? 0 : 2;
-        save(&next);
-        board_ui_set_brightness(next.brightness);
+        if (save(&next, &snapshot)) board_ui_set_brightness(next.brightness);
         break;
     case ACT_BOOT_POWER_TOGGLE:
         next.boot_apply_power = next.boot_apply_power ? 0 : 1;
-        save(&next);
+        save(&next, &snapshot);
         break;
     case ACT_RESET_OPEN:
         back_page = PAGE_SETTINGS;
@@ -345,7 +397,7 @@ static void dispatch(ui_event_t event)
         break;
     case ACT_RESET_CONFIRM:
         settings_defaults(&next);
-        save(&next);
+        if (!save(&next, &snapshot)) break;
         rf_link_set_channel(next.channel);
         hotshoe_set_enabled(next.hotshoe != 0);
         board_ui_set_brightness(next.brightness);
@@ -416,6 +468,7 @@ static void ui_task(void *arg)
     bool last_burst = false;
     bool last_notice = false;
     bool last_firing = false;
+    bool last_busy = false;
     bool first_frame = true;
     ui_page_t last_page = PAGE_RESET;
 
@@ -444,7 +497,7 @@ static void ui_task(void *arg)
             model.page != last_page || model.rf.fires != last_fires ||
             model.rf.ready != last_ready || model.rf.failed != last_failed ||
             model.rf.burst_running != last_burst || model.notice_active != last_notice ||
-            firing != last_firing;
+            firing != last_firing || model.rf.firing != last_busy;
         if (changed) {
             if (draw() != ESP_OK) {
                 ESP_LOGE(TAG, "LCD transfer failed");
@@ -460,6 +513,7 @@ static void ui_task(void *arg)
             last_burst = model.rf.burst_running;
             last_notice = model.notice_active;
             last_firing = firing;
+            last_busy = model.rf.firing;
         }
         vTaskDelay(pdMS_TO_TICKS(30));
     }

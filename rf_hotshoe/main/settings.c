@@ -1,5 +1,6 @@
 #include "settings.h"
 
+#include <stddef.h>
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
@@ -8,7 +9,11 @@
 #include "nvs_flash.h"
 
 static const char partition[] = "hotshoe";
-static const char key[] = "profile";
+static const char key[] = "profile_v2";
+static const char legacy_key[] = "profile";
+enum { LEGACY_SIZE = 22 };
+_Static_assert(offsetof(settings_t, multi) == LEGACY_SIZE, "v1 settings layout changed");
+_Static_assert(sizeof(settings_t) == 26, "v2 settings layout changed");
 static SemaphoreHandle_t lock;
 static nvs_handle_t storage;
 static settings_snapshot_t current;
@@ -32,7 +37,32 @@ void settings_defaults(settings_t *out)
         .burst_count = 3,
         .burst_interval_ms = 500,
         .boot_apply_power = 1,
+        .multi = {.level = 70, .count = 3, .hz = 5},
     };
+}
+
+uint8_t settings_multi_max_count(uint8_t level, uint8_t hz)
+{
+    if (level < MULTI_POWER_MIN || level > POWER_LIMIT || level % 10 ||
+        !hz || hz > MULTI_HZ_MAX) {
+        return 0;
+    }
+    /* AD200 Pro II manual. Use the next higher range for the unlisted 51–59 Hz. */
+    static const uint8_t upper_hz[] = {1, 2, 3, 4, 5, 7, 9, 10, 11, 14, 19, 50, 99};
+    static const uint8_t counts[][sizeof(upper_hz)] = {
+        { 7,  6,  5,  4,  4,  3,  3,  2,  2,  2,  2,  2,  2},
+        {14, 14, 12, 10,  8,  6,  5,  4,  4,  4,  4,  4,  4},
+        {30, 30, 30, 20, 20, 20, 10,  8,  8,  8,  8,  8,  8},
+        {60, 60, 60, 50, 50, 40, 30, 20, 20, 20, 18, 16, 12},
+        {90, 90, 90, 80, 80, 70, 60, 50, 40, 40, 35, 30, 20},
+        {90, 90, 90, 90, 90, 90, 80, 70, 70, 60, 50, 40, 40},
+    };
+    unsigned bucket = 0;
+    while (hz > upper_hz[bucket]) {
+        ++bucket;
+    }
+    const unsigned row = (level < 70 ? level : 70) / 10 - 2;
+    return counts[row][bucket];
 }
 
 static bool valid(const settings_t *v)
@@ -41,18 +71,34 @@ static bool valid(const settings_t *v)
         (v->sync_gap_ms != 1 && v->sync_gap_ms != 5 && v->sync_gap_ms != 20) ||
         v->full_sequence > 1 || v->burst_count < 1 || v->burst_count > 9 ||
         v->burst_interval_ms < 200 || v->burst_interval_ms > 5000 ||
-        v->boot_apply_power > 1) {
+        v->boot_apply_power > 1 || v->test_group > GROUP_COUNT ||
+        !v->multi.count || v->multi.count > settings_multi_max_count(v->multi.level, v->multi.hz)) {
         return false;
     }
     for (unsigned index = 0; index < GROUP_COUNT; ++index) {
         const group_setting_t *group = &v->groups[index];
         /* Godox TTL/M is limited to A-C; D-F are manual-only. */
-        if (group->mode > GROUP_MODE_TTL || group->level > POWER_LIMIT ||
-            (group->mode == GROUP_MODE_TTL && index > 2)) {
+        if (group->mode > GROUP_MODE_MULTI || group->level > POWER_LIMIT ||
+            (group->mode == GROUP_MODE_TTL && index > 2) ||
+            (group->mode == GROUP_MODE_MULTI && index + 1 != AD200_PRO_II_GROUP)) {
             return false;
         }
     }
     return true;
+}
+
+static bool load_profile(settings_t *loaded)
+{
+    size_t length = sizeof(*loaded);
+    if (nvs_get_blob(storage, key, loaded, &length) == ESP_OK &&
+        length == sizeof(*loaded) && valid(loaded)) {
+        return true;
+    }
+    settings_defaults(loaded);
+    length = LEGACY_SIZE;
+    const esp_err_t err = nvs_get_blob(storage, legacy_key, loaded, &length);
+    loaded->legacy_padding = 0;
+    return err == ESP_OK && length == LEGACY_SIZE && valid(loaded);
 }
 
 esp_err_t settings_init(void)
@@ -75,9 +121,7 @@ esp_err_t settings_init(void)
     current.persistent = true;
 
     settings_t loaded;
-    size_t length = sizeof(loaded);
-    if (nvs_get_blob(storage, key, &loaded, &length) == ESP_OK &&
-        length == sizeof(loaded) && valid(&loaded)) {
+    if (load_profile(&loaded)) {
         current.values = loaded;
         ++current.revision;
     }
@@ -153,6 +197,7 @@ const char *settings_mode_label(uint8_t mode)
     switch (mode) {
     case GROUP_MODE_M: return "手动";
     case GROUP_MODE_TTL: return "TTL";
+    case GROUP_MODE_MULTI: return "Multi";
     default: return "关闭";
     }
 }

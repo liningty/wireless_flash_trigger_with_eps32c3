@@ -34,14 +34,37 @@ bool godox_power_value(const char *power, uint8_t *value)
     return true;
 }
 
-bool godox_property_iq(char group, uint8_t key, uint8_t value,
-                       godox_iq_writer_t write, void *context)
+unsigned godox_group_properties(const settings_t *profile, uint8_t group, bool standby,
+                                godox_property_t out[GODOX_GROUP_PROPERTY_MAX])
 {
-    if (group < 'A' || group > 'F') {
+    if (!group || group > GROUP_COUNT) return 0;
+    const group_setting_t setting = profile->groups[group - 1];
+    if (setting.mode == GROUP_MODE_MULTI) {
+        out[0] = (godox_property_t){group, 0xb1, 2};
+        out[1] = (godox_property_t){group, 0xbd, standby ? 0xff : profile->multi.level};
+        if (standby) return 2;
+        out[2] = (godox_property_t){0, 0xbe, profile->multi.count};
+        out[3] = (godox_property_t){0, 0xbf, profile->multi.hz};
+        return 4;
+    }
+
+    const bool off = standby || setting.mode == GROUP_MODE_OFF;
+    const bool ttl = !off && setting.mode == GROUP_MODE_TTL;
+    const uint8_t limit = settings_power_limit(group);
+    const uint8_t level = setting.level > limit ? limit : setting.level;
+    out[0] = (godox_property_t){group, 0xb1, ttl ? 0 : 1};
+    out[1] = (godox_property_t){group, ttl ? 0xb9 : 0xbc, off ? 0xff : level};
+    return 2;
+}
+
+bool godox_property_iq(godox_property_t property, godox_iq_writer_t write, void *context)
+{
+    if (property.group > GROUP_COUNT) {
         return false;
     }
+    const uint8_t address = property.group ? 0x09 + property.group : 0x50;
     const uint8_t body[] = {0xaa, 0xaa, 0xaa, 0xaa, 0xc3, 0x68, 0xc3, 0x68,
-                            0xa9, 0x0a + (group - 'A'), key, value};
+                            0xa9, address, property.key, property.value};
     enum {
         BODY_BITS = sizeof(body) * 8,
         BIT_COUNT = BODY_BITS + 1,

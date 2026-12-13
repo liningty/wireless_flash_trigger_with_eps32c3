@@ -33,11 +33,12 @@ typedef struct {
 esp_err_t rf_link_start(void);
 
 bool rf_link_fire(rf_source_t source);
+bool rf_link_test(rf_source_t source, uint8_t group);
 void rf_link_fire_hotshoe(int64_t edge_us);
 void rf_link_apply_group(uint8_t group);
 void rf_link_apply_all(void);
 void rf_link_set_channel(uint8_t channel);
-void rf_link_start_burst(void);
+bool rf_link_start_burst(void);
 void rf_link_stop_burst(void);
 
 rf_status_t rf_link_status(void);

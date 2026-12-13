@@ -88,14 +88,17 @@ static int64_t emit_frame(void)
     return elapsed;
 }
 
-static void emit_copies(unsigned count)
+static bool emit_copies(unsigned count, int minimum_us)
 {
+    bool ok = true;
     for (unsigned copy = 0; copy < count; ++copy) {
         if (copy) {
             esp_rom_delay_us(COPY_GAP_US);
         }
-        emit_frame();
+        const int64_t elapsed = emit_frame();
+        ok &= elapsed >= minimum_us && elapsed < 408;
     }
+    return ok;
 }
 
 static esp_err_t load_frame(enum frame frame)
@@ -121,15 +124,18 @@ static esp_err_t ensure_test_frame(void)
     return err;
 }
 
-static bool transmit_property(uint8_t group, uint8_t key, uint8_t value)
+static bool transmit_profile(const settings_t *profile, uint8_t group, bool standby)
 {
-    const char letter = (char)('A' + (group > 0 ? group - 1 : 0));
+    godox_property_t properties[GODOX_GROUP_PROPERTY_MAX];
+    const unsigned count = godox_group_properties(profile, group, standby, properties);
     test_resident = false;
-    if (!godox_property_iq(letter, key, value, espsdrtx_put, NULL)) {
-        return false;
+    for (unsigned i = 0; i < count; ++i) {
+        if (!godox_property_iq(properties[i], espsdrtx_put, NULL) || !emit_copies(2, 397)) {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(PROPERTY_GAP_MS) + 1);
     }
-    emit_copies(2);
-    return true;
+    return count != 0;
 }
 
 static bool apply_group_now(uint8_t group)
@@ -140,39 +146,13 @@ static bool apply_group_now(uint8_t group)
     const settings_snapshot_t snapshot = settings_get();
     const group_setting_t *setting = &snapshot.values.groups[group - 1];
     const uint8_t mode = setting->mode;
-    uint8_t level = setting->level;
+    uint8_t level = mode == GROUP_MODE_MULTI ? snapshot.values.multi.level : setting->level;
     if (level > settings_power_limit(group)) {
         level = settings_power_limit(group);
     }
 
-    bool ok;
-    if (mode == GROUP_MODE_OFF) {
-        /* Manual mode + 0xFF puts the receiver in standby and excludes it
-         * from the broadcast trigger until its next power/mode update. */
-        ok = transmit_property(group, 0xb1, 1);
-        if (ok) {
-            vTaskDelay(pdMS_TO_TICKS(PROPERTY_GAP_MS));
-            ok = transmit_property(group, 0xbc, 0xff);
-        }
-    } else if (mode == GROUP_MODE_M) {
-        ok = transmit_property(group, 0xb1, 1);
-        if (ok) {
-            vTaskDelay(pdMS_TO_TICKS(PROPERTY_GAP_MS));
-            ok = transmit_property(group, 0xbc, level);
-        }
-    } else {
-        /* TTL mode. 0xB9 carries the flash exposure level; without camera
-         * iTTL metering this is a fixed level, not a metered TTL result. */
-        ok = transmit_property(group, 0xb1, 0);
-        if (ok) {
-            vTaskDelay(pdMS_TO_TICKS(PROPERTY_GAP_MS));
-            ok = transmit_property(group, 0xb9, level);
-        }
-    }
-    if (ok) {
-        vTaskDelay(pdMS_TO_TICKS(PROPERTY_GAP_MS));
-    }
-    ensure_test_frame();
+    const bool sent = transmit_profile(&snapshot.values, group, false);
+    const bool ok = (ensure_test_frame() == ESP_OK) && sent;
     portENTER_CRITICAL(&status_lock);
     status.last_power_us = esp_timer_get_time();
     status.last_power_ok = ok;
@@ -193,84 +173,94 @@ static void apply_all_now(void)
     }
 }
 
-static void fire_now(rf_source_t source, int64_t edge_us, int64_t request_us)
+static bool prepare_test_groups(const settings_t *profile, uint8_t selected, uint8_t *muted)
 {
-    const settings_snapshot_t snapshot = settings_get();
-    const bool camera = source == RF_SRC_HOTSHOE;
-    int64_t test_us = 0;
+    if (!selected) {
+        return profile->groups[AD200_PRO_II_GROUP - 1].mode != GROUP_MODE_MULTI ||
+               transmit_profile(profile, AD200_PRO_II_GROUP, false);
+    }
+    if (profile->groups[selected - 1].mode == GROUP_MODE_OFF) return false;
+    for (uint8_t group = 1; group <= GROUP_COUNT; ++group) {
+        if (group == selected) continue;
+        /* Track even a partially transmitted standby sequence so it can be restored. */
+        if (profile->groups[group - 1].mode != GROUP_MODE_OFF) {
+            *muted |= 1U << (group - 1);
+        }
+        if (!transmit_profile(profile, group, true)) return false;
+    }
+    return transmit_profile(profile, selected, false);
+}
 
+static void restore_test_groups(const settings_t *profile, uint8_t muted)
+{
+    for (uint8_t group = 1; group <= GROUP_COUNT; ++group) {
+        if ((muted & (1U << (group - 1))) && !transmit_profile(profile, group, false)) {
+            ESP_LOGE(TAG, "cannot restore group %c after TEST", 'A' + group - 1);
+        }
+    }
+}
+
+static int64_t trigger_sequence(const settings_t *profile, bool camera)
+{
+    const bool full = !camera || profile->full_sequence;
+    if (full) {
+        test_resident = false;
+        if (load_frame(PREPARE) != ESP_OK || !emit_copies(1, 393)) return 0;
+        if (camera) esp_rom_delay_us((uint32_t)profile->sync_gap_ms * 1000u);
+        else vTaskDelay(pdMS_TO_TICKS(PROPERTY_GAP_MS) + 1);
+    }
+
+    /* The fast camera path normally already has TEST in the RF SRAM. */
+    if (ensure_test_frame() != ESP_OK) return 0;
+    const int64_t test_us = esp_timer_get_time();
+    const bool ok = emit_copies(2, 393);
+    if (full) {
+        if (camera) esp_rom_delay_us(5000);
+        else vTaskDelay(pdMS_TO_TICKS(PROPERTY_GAP_MS) + 1);
+        test_resident = false;
+        if (load_frame(UNPREPARE) == ESP_OK) emit_copies(2, 393);
+    }
+    return ok ? test_us : 0;
+}
+
+static void fire_now(const rf_job_t *job)
+{
+    const settings_t profile = settings_get().values;
+    const bool camera = job->source == RF_SRC_HOTSHOE;
+    uint8_t muted = 0;
     portENTER_CRITICAL(&status_lock);
     status.firing = true;
     portEXIT_CRITICAL(&status_lock);
 
-    if (camera && !snapshot.values.full_sequence) {
-        /* Camera-sync fast path: the TEST frame is already in the RF bank.
-         * 2 copies 2 ms apart; the light fires on the first one. */
-        if (ensure_test_frame() != ESP_OK) {
-            ESP_LOGE(TAG, "cannot load TEST frame");
-            goto done;
-        }
-        test_us = esp_timer_get_time();
-        emit_frame();
-        esp_rom_delay_us(COPY_GAP_US);
-        emit_frame();
-    } else {
-        if (load_frame(PREPARE) != ESP_OK) {
-            ESP_LOGE(TAG, "cannot load PREPARE frame");
-            goto done;
-        }
-        test_resident = false;
-        emit_frame();
-        if (camera) {
-            esp_rom_delay_us((uint32_t)snapshot.values.sync_gap_ms * 1000u);
-        } else {
-            vTaskDelay(pdMS_TO_TICKS(PROPERTY_GAP_MS) + 1);
-        }
+    const bool prepared = camera || job->source == RF_SRC_BURST ||
+                          prepare_test_groups(&profile, job->group, &muted);
+    const int64_t test_us = prepared ? trigger_sequence(&profile, camera) : 0;
+    restore_test_groups(&profile, muted);
+    if (test_us || muted) ensure_test_frame();
 
-        if (load_frame(TEST) != ESP_OK) {
-            ESP_LOGE(TAG, "cannot load TEST frame");
-            goto done;
-        }
-        test_us = esp_timer_get_time();
-        emit_frame();
-        esp_rom_delay_us(COPY_GAP_US);
-        emit_frame();
-
-        if (camera) {
-            esp_rom_delay_us(5000);
-        } else {
-            vTaskDelay(pdMS_TO_TICKS(PROPERTY_GAP_MS) + 1);
-        }
-        if (load_frame(UNPREPARE) == ESP_OK) {
-            test_resident = false;
-            emit_frame();
-            esp_rom_delay_us(COPY_GAP_US);
-            emit_frame();
-        }
-        ensure_test_frame();
-    }
-
+    const uint32_t latency = test_us ?
+        (uint32_t)(test_us - (job->edge_us > 0 ? job->edge_us : job->request_us)) : 0;
     portENTER_CRITICAL(&status_lock);
-    status.fires++;
-    if (source == RF_SRC_HOTSHOE) {
-        status.hotshoe_fires++;
+    if (test_us) {
+        status.fires++;
+        status.last_fire_us = test_us;
+        status.last_latency_us = latency;
+        if (camera) {
+            status.hotshoe_fires++;
+            status.last_hotshoe_latency_us = latency;
+        }
     }
-    status.last_fire_us = test_us;
-    status.last_latency_us = (uint32_t)(test_us - (edge_us > 0 ? edge_us : request_us));
-    if (source == RF_SRC_HOTSHOE) {
-        status.last_hotshoe_latency_us = status.last_latency_us;
-    }
-    portEXIT_CRITICAL(&status_lock);
-
-    ESP_LOGI(TAG, "FIRE src=%d ch=%u sequence=%s latency=%luus",
-             (int)source, (unsigned)snapshot.values.channel,
-             camera && !snapshot.values.full_sequence ? "fast" : "full",
-             (unsigned long)status.last_latency_us);
-
-done:
-    portENTER_CRITICAL(&status_lock);
     status.firing = false;
     portEXIT_CRITICAL(&status_lock);
+    if (test_us) {
+        ESP_LOGI(TAG, "FIRE src=%d ch=%u sequence=%s scope=%c latency=%luus",
+                 (int)job->source, (unsigned)profile.channel,
+                 camera && !profile.full_sequence ? "fast" : "full",
+                 job->group ? 'A' + job->group - 1 : '*', (unsigned long)latency);
+    } else {
+        ESP_LOGE(TAG, "TEST failed scope=%u stage=%s", (unsigned)job->group,
+                 prepared ? "trigger" : "configure groups");
+    }
 }
 
 static void set_error(const char *message, esp_err_t err)
@@ -292,7 +282,8 @@ static void burst_task(void *arg)
     const settings_snapshot_t snapshot = settings_get();
     int64_t next = esp_timer_get_time();
     for (uint8_t shot = 0; shot < snapshot.values.burst_count && !burst_cancel; ++shot) {
-        rf_link_fire(RF_SRC_BURST);
+        if (settings_get().values.groups[AD200_PRO_II_GROUP - 1].mode == GROUP_MODE_MULTI) break;
+        if (!rf_link_fire(RF_SRC_BURST)) break;
         next += (int64_t)snapshot.values.burst_interval_ms * 1000;
         while (esp_timer_get_time() < next && !burst_cancel) {
             vTaskDelay(pdMS_TO_TICKS(5));
@@ -344,7 +335,7 @@ static void rf_task(void *arg)
         }
         switch (job.type) {
         case JOB_FIRE:
-            fire_now(job.source, job.edge_us, job.request_us);
+            fire_now(&job);
             break;
         case JOB_GROUP:
             apply_group_now(job.group);
@@ -410,6 +401,18 @@ bool rf_link_fire(rf_source_t source)
     return rf_link_status().ready && post(&job);
 }
 
+bool rf_link_test(rf_source_t source, uint8_t group)
+{
+    if (group > GROUP_COUNT) return false;
+    const rf_status_t live = rf_link_status();
+    const settings_t profile = settings_get().values;
+    if (!live.ready || live.firing || live.burst_running ||
+        (group && profile.groups[group - 1].mode == GROUP_MODE_OFF)) return false;
+    const rf_job_t job = {.type = JOB_FIRE, .source = source, .group = group,
+                          .request_us = esp_timer_get_time()};
+    return post(&job);
+}
+
 void rf_link_fire_hotshoe(int64_t edge_us)
 {
     const rf_job_t job = {
@@ -445,10 +448,11 @@ void rf_link_set_channel(uint8_t channel)
     post(&job);
 }
 
-void rf_link_start_burst(void)
+bool rf_link_start_burst(void)
 {
-    if (burst_active || !status.ready) {
-        return;
+    if (burst_active || !rf_link_status().ready ||
+        settings_get().values.groups[AD200_PRO_II_GROUP - 1].mode == GROUP_MODE_MULTI) {
+        return false;
     }
     burst_active = true;
     burst_cancel = false;
@@ -460,7 +464,9 @@ void rf_link_start_burst(void)
         portENTER_CRITICAL(&status_lock);
         status.burst_running = false;
         portEXIT_CRITICAL(&status_lock);
+        return false;
     }
+    return true;
 }
 
 void rf_link_stop_burst(void)

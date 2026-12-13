@@ -24,7 +24,8 @@ static const box_t ch_pill = {116, 10, 64, 26};
 static const box_t settings_btn = {186, 10, 42, 26};
 static const box_t back_btn = {176, 10, 52, 26};
 static const box_t status_card = {12, 46, 216, 78};
-static const box_t test_btn = {10, 252, 148, 48};
+static const box_t scope_btn = {10, 252, 57, 48};
+static const box_t test_btn = {74, 252, 84, 48};
 static const box_t burst_btn = {168, 252, 62, 48};
 
 static const uint8_t attenuation_list[] = {0, 10, 20, 30, 40, 50, 60, 70, 80, 90};
@@ -34,8 +35,9 @@ static box_t group_tile(int index)
     return (box_t){10 + (index % 3) * 76, 130 + (index / 3) * 60, 68, 54};
 }
 
-static box_t mode_box(int index)
+static box_t mode_box(int index, bool multi_available)
 {
+    if (multi_available) return (box_t){10 + index * 55, 52, 51, 40};
     return (box_t){10 + index * 76, 52, 68, 40};
 }
 
@@ -60,6 +62,13 @@ static box_t burst_plus(void) { return (box_t){188, 72, 34, 32}; }
 static box_t burst_int_minus(void) { return (box_t){150, 140, 34, 32}; }
 static box_t burst_int_plus(void) { return (box_t){188, 140, 34, 32}; }
 static box_t burst_start_btn(void) { return (box_t){12, 232, 216, 44}; }
+static box_t multi_row(int row) { return (box_t){12, 51 + row * 55, 216, 49}; }
+static box_t multi_step(int row, bool up) { return (box_t){up ? 180 : 133, 57 + row * 55, 40, 37}; }
+static const box_t multi_save_btn = {12, 250, 216, 49};
+static box_t scope_cell(int group)
+{
+    return (box_t){12 + (group % 2) * 114, 78 + (group / 2) * 55, 102, 48};
+}
 
 static bool contains(box_t box, int x, int y)
 {
@@ -199,14 +208,10 @@ static void button(const strip_t *strip, box_t box, const char *caption,
     text_in(strip, box, caption, size, ink);
 }
 
-static const char *mode_label(uint8_t mode)
-{
-    return mode == GROUP_MODE_M ? "手动" : mode == GROUP_MODE_TTL ? "TTL" : "关闭";
-}
-
 static uint16_t mode_color(uint8_t mode)
 {
-    return mode == GROUP_MODE_M ? MINT : mode == GROUP_MODE_TTL ? AMBER : MUTED;
+    return mode == GROUP_MODE_M || mode == GROUP_MODE_MULTI ? MINT :
+           mode == GROUP_MODE_TTL ? AMBER : MUTED;
 }
 
 static int level_count(uint8_t group)
@@ -294,12 +299,12 @@ static void group_tile_render(const strip_t *strip, const ui_model_t *model, int
 
     char letter[2] = {(char)('A' + index), 0};
     text_at(strip, tile.x + 7, tile.y + 4, LARGE, letter, accent);
-    text_at(strip, tile.x + 30, tile.y + 9, SMALL, mode_label(group->mode), accent);
+    text_at(strip, tile.x + 30, tile.y + 9, SMALL, settings_mode_label(group->mode), accent);
     if (group->mode == GROUP_MODE_OFF) {
         text_at(strip, tile.x + 7, tile.y + 32, SMALL, "不参与", MUTED);
     } else {
         text_at(strip, tile.x + 7, tile.y + 32, SMALL,
-                settings_power_label(group->level), WHITE);
+                settings_power_label(group->mode == GROUP_MODE_MULTI ? model->settings.multi.level : group->level), WHITE);
     }
 }
 
@@ -310,7 +315,12 @@ static void home_page(const strip_t *strip, const ui_model_t *model)
         group_tile_render(strip, model, index);
     }
 
-    const bool can_fire = model->rf.ready && !model->rf.burst_running;
+    const unsigned scope = model->settings.test_group;
+    char label[10];
+    snprintf(label, sizeof(label), "%c 组", (char)('A' + (scope ? scope - 1 : 0)));
+    button(strip, scope_btn, scope ? label : "全部", MEDIUM, RAISED, MINT);
+    const bool can_fire = model->rf.ready && !model->rf.burst_running && !model->rf.firing &&
+                          (!scope || model->settings.groups[scope - 1].mode != GROUP_MODE_OFF);
     button(strip, test_btn, "试闪", LARGE, can_fire ? MINT : CARD, can_fire ? BG : MUTED);
     if (model->rf.burst_running) {
         button(strip, burst_btn, "停止", MEDIUM, AMBER, BG);
@@ -327,14 +337,27 @@ static void group_page(const strip_t *strip, const ui_model_t *model)
     text_in(strip, (box_t){75, 10, 91, 26}, "< A-F >", SMALL, MUTED);
 
     const group_setting_t *group = &model->settings.groups[model->group];
-    static const char *const captions[] = {"手动", "TTL", "关闭"};
-    for (int index = 0; index < 3; ++index) {
-        const bool selected = group->mode == (uint8_t)(index == 0 ? GROUP_MODE_M :
-            index == 1 ? GROUP_MODE_TTL : GROUP_MODE_OFF);
+    static const char *const captions[] = {"手动", "TTL", "关闭", "Multi"};
+    static const uint8_t modes[] = {GROUP_MODE_M, GROUP_MODE_TTL, GROUP_MODE_OFF, GROUP_MODE_MULTI};
+    const bool multi_available = model->group + 1 == AD200_PRO_II_GROUP;
+    for (int index = 0; index < (multi_available ? 4 : 3); ++index) {
+        const bool selected = group->mode == modes[index];
         const bool ttl_blocked = index == 1 && model->group > 2;
         const uint16_t surface = selected ? mode_color(group->mode) : CARD;
         const uint16_t ink = selected ? BG : ttl_blocked ? MUTED : WHITE;
-        button(strip, mode_box(index), captions[index], MEDIUM, surface, ink);
+        button(strip, mode_box(index, multi_available), captions[index], multi_available ? SMALL : MEDIUM,
+               surface, ink);
+    }
+
+    if (group->mode == GROUP_MODE_MULTI) {
+        char summary[40];
+        snprintf(summary, sizeof(summary), "%s  /  %u 次  /  %u Hz",
+                 settings_power_label(model->settings.multi.level),
+                 (unsigned)model->settings.multi.count, (unsigned)model->settings.multi.hz);
+        rounded(strip, (box_t){12, 116, 216, 105}, CARD);
+        text_in(strip, (box_t){12, 127, 216, 32}, "AD200 Pro II", MEDIUM, MINT);
+        text_in(strip, (box_t){12, 164, 216, 38}, summary, MEDIUM, WHITE);
+        return;
     }
 
     const char *hint = group->mode == GROUP_MODE_M ? "手动功率 · 点选立即下发" :
@@ -355,6 +378,41 @@ static void group_page(const strip_t *strip, const ui_model_t *model)
         const bool selected = attenuation_list[index] == group->level;
         button(strip, level_cell(index), settings_power_label(attenuation_list[index]),
                MEDIUM, selected ? MINT : CARD, selected ? BG : WHITE);
+    }
+}
+
+static void multi_page(const strip_t *strip, const ui_model_t *model)
+{
+    text_at(strip, 12, 8, LARGE, "B 组 Multi", WHITE);
+    static const char *const labels[] = {"功率", "次数", "频率"};
+    const multi_setting_t draft = model->multi_edit;
+    char count[8], hz[12], limit[22];
+    snprintf(count, sizeof(count), "%u", (unsigned)draft.count);
+    snprintf(hz, sizeof(hz), "%u Hz", (unsigned)draft.hz);
+    const char *const values[] = {settings_power_label(draft.level), count, hz};
+    for (int row = 0; row < 3; ++row) {
+        const box_t card = multi_row(row);
+        rounded(strip, card, CARD);
+        text_at(strip, 20, card.y + 16, SMALL, labels[row], MUTED);
+        text_in(strip, (box_t){55, card.y, 74, card.h}, values[row], MEDIUM, MINT);
+        button(strip, multi_step(row, false), "-", MEDIUM, RAISED, WHITE);
+        button(strip, multi_step(row, true), "+", MEDIUM, RAISED, WHITE);
+    }
+    snprintf(limit, sizeof(limit), "最多 %u 次", (unsigned)settings_multi_max_count(draft.level, draft.hz));
+    text_at(strip, 12, 222, SMALL, model->notice_active ? model->notice : limit, MUTED);
+    button(strip, multi_save_btn, "保存并启用", MEDIUM, MINT, BG);
+}
+
+static void test_scope_page(const strip_t *strip, const ui_model_t *model)
+{
+    text_at(strip, 12, 8, LARGE, "试闪范围", WHITE);
+    text_at(strip, 12, 45, SMALL, "选择后返回首页试闪", MUTED);
+    for (int group = 0; group <= GROUP_COUNT; ++group) {
+        const char letter[] = {(char)('A' + (group ? group - 1 : 0)), 0};
+        const bool selected = group == model->settings.test_group;
+        const bool unavailable = group && model->settings.groups[group - 1].mode == GROUP_MODE_OFF;
+        button(strip, scope_cell(group), group ? letter : "全部", MEDIUM,
+               selected ? MINT : CARD, selected ? BG : unavailable ? MUTED : WHITE);
     }
 }
 
@@ -386,6 +444,8 @@ static void burst_page(const strip_t *strip, const ui_model_t *model)
 
     if (model->rf.burst_running) {
         button(strip, burst_start_btn(), "停止连拍", LARGE, AMBER, BG);
+    } else if (model->settings.groups[AD200_PRO_II_GROUP - 1].mode == GROUP_MODE_MULTI) {
+        button(strip, burst_start_btn(), "Multi 已启用", MEDIUM, CARD, MUTED);
     } else {
         button(strip, burst_start_btn(), "开始连拍", LARGE,
                model->rf.ready ? MINT : CARD, model->rf.ready ? BG : MUTED);
@@ -495,6 +555,12 @@ void ui_render_strip(const ui_model_t *model, int top, uint16_t *pixels)
     case PAGE_RESET:
         reset_page(&strip);
         break;
+    case PAGE_MULTI:
+        multi_page(&strip, model);
+        break;
+    case PAGE_TEST_SCOPE:
+        test_scope_page(&strip, model);
+        break;
     }
 }
 
@@ -529,6 +595,9 @@ ui_event_t ui_view_touch(const ui_model_t *model, int x, int y)
                 return (ui_event_t){ACT_GROUP_SELECT, index};
             }
         }
+        if (contains(scope_btn, x, y)) {
+            return (ui_event_t){ACT_TEST_SCOPE_OPEN, 0};
+        }
         if (contains(test_btn, x, y)) {
             return (ui_event_t){ACT_TEST, 0};
         }
@@ -539,15 +608,20 @@ ui_event_t ui_view_touch(const ui_model_t *model, int x, int y)
 
     case PAGE_GROUP: {
         const group_setting_t *group = &model->settings.groups[model->group];
-        if (contains(mode_box(0), x, y)) {
+        const bool multi_available = model->group + 1 == AD200_PRO_II_GROUP;
+        if (contains(mode_box(0, multi_available), x, y)) {
             return (ui_event_t){ACT_MODE_M, 0};
         }
-        if (contains(mode_box(1), x, y)) {
+        if (contains(mode_box(1, multi_available), x, y)) {
             return (ui_event_t){ACT_MODE_TTL, 0};
         }
-        if (contains(mode_box(2), x, y)) {
+        if (contains(mode_box(2, multi_available), x, y)) {
             return (ui_event_t){ACT_MODE_OFF, 0};
         }
+        if (multi_available && contains(mode_box(3, true), x, y)) {
+            return (ui_event_t){ACT_MULTI_OPEN, 0};
+        }
+        if (group->mode == GROUP_MODE_MULTI) break;
         if (group->mode == GROUP_MODE_OFF) {
             if (contains((box_t){50, 210, 140, 26}, x, y)) {
                 return (ui_event_t){ACT_MODE_M, 0};
@@ -561,6 +635,21 @@ ui_event_t ui_view_touch(const ui_model_t *model, int x, int y)
         }
         break;
     }
+
+    case PAGE_MULTI:
+        for (int row = 0; row < 3; ++row) {
+            if (contains(multi_step(row, false), x, y)) return (ui_event_t){ACT_MULTI_STEP, -row - 1};
+            if (contains(multi_step(row, true), x, y)) return (ui_event_t){ACT_MULTI_STEP, row + 1};
+        }
+        if (contains(multi_save_btn, x, y)) return (ui_event_t){ACT_MULTI_SAVE, 0};
+        break;
+
+    case PAGE_TEST_SCOPE:
+        for (int group = 0; group <= GROUP_COUNT; ++group) {
+            if ((!group || model->settings.groups[group - 1].mode != GROUP_MODE_OFF) &&
+                contains(scope_cell(group), x, y)) return (ui_event_t){ACT_TEST_SCOPE_SET, group};
+        }
+        break;
 
     case PAGE_BURST:
         if (contains(burst_minus(), x, y)) {

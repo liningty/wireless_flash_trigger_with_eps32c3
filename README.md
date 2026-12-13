@@ -9,7 +9,7 @@ CH14、ID OFF 的 `0xBC` 调光和波形试验见 [直发实验](rf_ch14_lab/REA
 - **屏幕开机即亮**：先初始化 ST7789 和背光，再初始化射频；修复上一版 `rf_ch14_lab` 刷完后屏幕默认不亮的问题。
 - **直接发神牛射频**：ESP32-C3 的私有 PHY 在 CH14 发射，支持 A–F 六组；每组可设手动、TTL（仅 A–C）、关闭。当前 A=V860 II、B=AD200 Pro II，ID OFF；不再需要 X2T。
 - **尼康热靴同步**：热靴中央触点经 PC817 光耦接 GPIO18；触发帧常驻射频 SRAM，相机快门到射频触发约 0.2–0.4 ms。
-- **单屏触摸 UI**：状态、A/B 功率、试闪、连拍、频道、热靴开关、亮度；[UI 规划与截图](rf_hotshoe/docs/ui-design.md)。
+- **单屏触摸 UI**：A–F 滑动分组、B 组 Multi、单组与全部试闪、连拍、频道、热靴开关和亮度。控制配置保存在开发板 Flash。 [操作说明](rf_hotshoe/README.md) · [UI 规划与截图](rf_hotshoe/docs/ui-design.md)
 - **热靴接线与安全事项**：[尼康热靴接线](rf_hotshoe/docs/wiring-nikon-hotshoe.md)。
 
 ```sh
