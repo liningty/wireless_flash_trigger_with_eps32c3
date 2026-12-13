@@ -23,10 +23,11 @@ enum {
     ON_US = 399,
     COPY_GAP_US = 2000,
     PROPERTY_GAP_MS = 20,
+    MULTI_RELEASE_GUARD_MS = 25,
 };
 
-/* Buffer order must match tools/make_test_iq.py. */
-enum frame { PREPARE, TEST, UNPREPARE, FRAME_COUNT };
+/* Buffer order must match tools/pack_iq.py. */
+enum frame { PREPARE, TEST, UNPREPARE, SHUTTER, FRAME_COUNT };
 
 extern const uint8_t iq_start[] asm("_binary_ch14_packed_bin_start");
 extern const uint8_t iq_end[] asm("_binary_ch14_packed_bin_end");
@@ -47,6 +48,7 @@ static portMUX_TYPE status_lock = portMUX_INITIALIZER_UNLOCKED;
 static QueueHandle_t jobs;
 static rf_status_t status;
 static bool test_resident;
+static bool multi_test_running;
 static volatile bool burst_cancel;
 static volatile bool burst_active;
 
@@ -124,16 +126,24 @@ static esp_err_t ensure_test_frame(void)
     return err;
 }
 
+static bool transmit_property(godox_property_t property)
+{
+    test_resident = false;
+    if (!godox_property_iq(property, espsdrtx_put, NULL) || !emit_copies(2, 397)) {
+        return false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(PROPERTY_GAP_MS) + 1);
+    return true;
+}
+
 static bool transmit_profile(const settings_t *profile, uint8_t group, bool standby)
 {
     godox_property_t properties[GODOX_GROUP_PROPERTY_MAX];
     const unsigned count = godox_group_properties(profile, group, standby, properties);
-    test_resident = false;
     for (unsigned i = 0; i < count; ++i) {
-        if (!godox_property_iq(properties[i], espsdrtx_put, NULL) || !emit_copies(2, 397)) {
+        if (!transmit_property(properties[i])) {
             return false;
         }
-        vTaskDelay(pdMS_TO_TICKS(PROPERTY_GAP_MS) + 1);
     }
     return count != 0;
 }
@@ -223,20 +233,48 @@ static int64_t trigger_sequence(const settings_t *profile, bool camera)
     return ok ? test_us : 0;
 }
 
+static int64_t trigger_multi(const multi_setting_t *multi)
+{
+    /* X1T-N's camera path disables HSS and arms the receivers before D5 19. */
+    if (!transmit_property((godox_property_t){0, 0xb3, 0}) ||
+        !transmit_property((godox_property_t){0, 0xb4, 2}) ||
+        load_frame(SHUTTER) != ESP_OK) {
+        return 0;
+    }
+    const int64_t shutter_us = esp_timer_get_time();
+    const bool sent = emit_copies(2, 393);
+
+    /* Keep the receiver armed and the other groups muted through the last pulse. */
+    const unsigned train_ms = ((multi->count - 1u) * 1000u + multi->hz - 1u) / multi->hz;
+    ESP_LOGI(TAG, "MULTI shutter D5 19 count=%u hz=%u release in %u ms",
+             (unsigned)multi->count, (unsigned)multi->hz, train_ms + MULTI_RELEASE_GUARD_MS);
+    vTaskDelay(pdMS_TO_TICKS(train_ms + MULTI_RELEASE_GUARD_MS) + 1);
+    if (load_frame(UNPREPARE) == ESP_OK) emit_copies(2, 393);
+    return sent ? shutter_us : 0;
+}
+
 static void fire_now(const rf_job_t *job)
 {
     const settings_t profile = settings_get().values;
     const bool camera = job->source == RF_SRC_HOTSHOE;
+    const bool multi_test = !camera && job->source != RF_SRC_BURST &&
+                            (!job->group || job->group == AD200_PRO_II_GROUP) &&
+                            profile.groups[AD200_PRO_II_GROUP - 1].mode == GROUP_MODE_MULTI;
     uint8_t muted = 0;
     portENTER_CRITICAL(&status_lock);
     status.firing = true;
+    multi_test_running = multi_test;
     portEXIT_CRITICAL(&status_lock);
 
     const bool prepared = camera || job->source == RF_SRC_BURST ||
-                          prepare_test_groups(&profile, job->group, &muted);
-    const int64_t test_us = prepared ? trigger_sequence(&profile, camera) : 0;
+                          ((!multi_test || transmit_property((godox_property_t){0, 0xc0, 2})) &&
+                           prepare_test_groups(&profile, job->group, &muted));
+    int64_t test_us = 0;
+    if (prepared) {
+        test_us = multi_test ? trigger_multi(&profile.multi) : trigger_sequence(&profile, camera);
+    }
     restore_test_groups(&profile, muted);
-    if (test_us || muted) ensure_test_frame();
+    if (multi_test || test_us || muted) ensure_test_frame();
 
     const uint32_t latency = test_us ?
         (uint32_t)(test_us - (job->edge_us > 0 ? job->edge_us : job->request_us)) : 0;
@@ -251,11 +289,12 @@ static void fire_now(const rf_job_t *job)
         }
     }
     status.firing = false;
+    multi_test_running = false;
     portEXIT_CRITICAL(&status_lock);
     if (test_us) {
         ESP_LOGI(TAG, "FIRE src=%d ch=%u sequence=%s scope=%c latency=%luus",
                  (int)job->source, (unsigned)profile.channel,
-                 camera && !profile.full_sequence ? "fast" : "full",
+                 multi_test ? "multi" : camera && !profile.full_sequence ? "fast" : "full",
                  job->group ? 'A' + job->group - 1 : '*', (unsigned long)latency);
     } else {
         ESP_LOGE(TAG, "TEST failed scope=%u stage=%s", (unsigned)job->group,
@@ -415,6 +454,12 @@ bool rf_link_test(rf_source_t source, uint8_t group)
 
 void rf_link_fire_hotshoe(int64_t edge_us)
 {
+    portENTER_CRITICAL(&status_lock);
+    const bool blocked = multi_test_running;
+    if (blocked) status.dropped++;
+    portEXIT_CRITICAL(&status_lock);
+    if (blocked) return;
+
     const rf_job_t job = {
         .type = JOB_FIRE,
         .source = RF_SRC_HOTSHOE,

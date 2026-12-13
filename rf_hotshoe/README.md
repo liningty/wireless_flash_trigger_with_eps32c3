@@ -92,7 +92,7 @@ B 组详情点 **Multi**，设置功率、次数和频率，再点“保存并�
 
 频道、A–F 模式与档位、热靴、亮度、连拍设置、Multi 参数和上次屏幕试闪范围都保存到开发板 Flash 的 NVS。升级会读取旧版配置，保存时使用新格式，旧记录留作回退。设置里的“开机下发”开启后，控制器会在下次启动向灯具重发组配置。串口 `STATUS` 的 `persistent=1` 表示当前可保存至 Flash。
 
-Godox X 的 TEST 帧是广播。单组试闪会先向其余 A–F 组发送待机设置，再发 TEST，随后恢复其他组的原设定。这些临时设置不会写入 NVS，灯具需要正确接收待机指令。 [Godox X 空口协议](https://github.com/mildsunrise/godox-flash-radio)
+Godox X 的触发帧是广播。单组试闪会先向其余 A–F 组发送待机设置，随后发送触发帧并恢复其他组。普通试闪使用 `D5 09`。试闪范围包含启用 Multi 的 B 组时，控制器使用 `D5 19`，等到预计的最后一闪后才发 `D5 21` 释放。临时待机设置不会写入 NVS。 [Godox X 空口协议](https://github.com/mildsunrise/godox-flash-radio)
 
 界面说明和全部页面截图见 **[UI 重新规划](docs/ui-design.md)**。
 
@@ -156,7 +156,7 @@ HELP                命令列表
 | `main/board_ui.c` | ST7789/FT6336 初始化、页面分发、背光 |
 | `main/ui_view.c` | 240×320 条带渲染和触摸命中 |
 | `main/godox_property.c` | 功率长帧 I/Q 生成 |
-| `main/ch14_packed.bin` | 准备/触发/释放三帧，已按射频 bank 格式打包 |
+| `main/ch14_packed.bin` | 准备、普通试闪、释放和快门同步帧，已按射频 bank 格式打包 |
 | `partitions.csv` | 2 MB app 分区表 |
 | `components/espsdrtx` | ESP32-C3 私有 PHY 发射（GPL-3.0） |
 
