@@ -17,6 +17,7 @@ typedef enum {
     PAGE_RESET,
     PAGE_MULTI,
     PAGE_TEST_SCOPE,
+    PAGE_ID,
 } ui_page_t;
 
 typedef struct {
@@ -28,6 +29,8 @@ typedef struct {
     uint8_t burst_count;
     uint16_t burst_interval_ms;
     multi_setting_t multi_edit;
+    uint8_t id_entry;
+    uint8_t id_digits;
     bool dimmed;
     bool notice_active;
     char notice[28];
@@ -66,6 +69,11 @@ typedef enum {
     ACT_MULTI_SAVE,
     ACT_TEST_SCOPE_OPEN,
     ACT_TEST_SCOPE_SET,
+    ACT_ID_OPEN,
+    ACT_ID_DIGIT,     /* arg = 0..9 */
+    ACT_ID_OFF,
+    ACT_ID_BACKSPACE,
+    ACT_ID_CONFIRM,
 } ui_action_t;
 
 typedef struct {

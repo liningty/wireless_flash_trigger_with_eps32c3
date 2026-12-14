@@ -37,6 +37,7 @@ bool rf_link_test(rf_source_t source, uint8_t group);
 void rf_link_fire_hotshoe(int64_t edge_us);
 void rf_link_apply_group(uint8_t group);
 void rf_link_apply_all(void);
+void rf_link_set_id(uint8_t radio_id);
 void rf_link_set_channel(uint8_t channel);
 bool rf_link_start_burst(void);
 void rf_link_stop_burst(void);

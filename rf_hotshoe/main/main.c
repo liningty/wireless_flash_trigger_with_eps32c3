@@ -4,6 +4,7 @@
 #include "hotshoe.h"
 #include "rf_link.h"
 #include "settings.h"
+#include "speaker.h"
 
 void app_main(void)
 {
@@ -17,6 +18,11 @@ void app_main(void)
     err = board_ui_start();
     if (err != ESP_OK) {
         ESP_LOGE("app", "on-board panel: %s", esp_err_to_name(err));
+    }
+
+    err = speaker_start();
+    if (err != ESP_OK) {
+        ESP_LOGW("app", "on-board speaker: %s", esp_err_to_name(err));
     }
 
     err = rf_link_start();

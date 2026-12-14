@@ -25,9 +25,9 @@ typedef struct {
 } group_setting_t;
 
 typedef struct {
-    uint8_t level;
-    uint8_t count;
-    uint8_t hz;
+    uint8_t level;  /* 20..90, tenths of a stop */
+    uint8_t count;  /* 1..settings_multi_max_count() */
+    uint8_t hz;     /* 1..99 */
 } multi_setting_t;
 
 typedef struct {
@@ -40,9 +40,10 @@ typedef struct {
     uint8_t burst_count;                 /* 1..9 */
     uint16_t burst_interval_ms;          /* 200..5000 */
     uint8_t boot_apply_power;            /* 1 = push groups at boot */
-    uint8_t legacy_padding;
-    multi_setting_t multi;               /* AD200 Pro II on group B */
-    uint8_t test_group;                   /* 0 = all enabled groups */
+    uint8_t legacy_padding;              /* keeps the 22-byte legacy layout */
+    multi_setting_t multi;               /* AD200 Pro II MULTI */
+    uint8_t test_group;                  /* 0 = all, 1..GROUP_COUNT */
+    uint8_t radio_id;                    /* 0 = OFF, 1..99 */
 } settings_t;
 
 typedef struct {
@@ -57,7 +58,7 @@ settings_snapshot_t settings_get(void);
 esp_err_t settings_save(const settings_t *next, uint32_t expected_revision);
 
 uint8_t settings_power_limit(uint8_t group); /* 1 = A, 6 = F */
-uint8_t settings_multi_max_count(uint8_t level, uint8_t hz);
 const char *settings_power_label(uint8_t attenuation);
 const char *settings_mode_label(uint8_t mode);
 bool settings_parse_power(const char *text, uint8_t *attenuation);
+uint8_t settings_multi_max_count(uint8_t level, uint8_t hz);

@@ -350,6 +350,42 @@ static void dispatch(ui_event_t event)
         next.full_sequence = next.full_sequence ? 0 : 1;
         save(&next, &snapshot);
         break;
+    case ACT_ID_OPEN:
+        back_page = PAGE_SETTINGS;
+        model.id_entry = 0;
+        model.id_digits = 0;
+        model.page = PAGE_ID;
+        break;
+    case ACT_ID_DIGIT:
+        if (model.id_digits < 2) {
+            model.id_entry = (uint8_t)((model.id_entry % 100) * 10 + event.arg);
+            model.id_digits++;
+        }
+        break;
+    case ACT_ID_OFF:
+        model.id_entry = 0;
+        model.id_digits = 2;
+        break;
+    case ACT_ID_BACKSPACE:
+        if (model.id_digits) {
+            model.id_digits--;
+            model.id_entry /= 10;
+            if (!model.id_digits) {
+                model.id_entry = 0;
+            }
+        }
+        break;
+    case ACT_ID_CONFIRM: {
+        const uint8_t id = model.id_digits ? (uint8_t)(model.id_entry % 100) : next.radio_id;
+        next.radio_id = id;
+        if (save(&next, &snapshot)) {
+            rf_link_set_id(id);
+            rf_link_apply_all();
+            model.page = PAGE_SETTINGS;
+            notice(id ? "识别号已更新" : "识别号已关闭");
+        }
+        break;
+    }
     case ACT_CH_MINUS:
     case ACT_CH_PLUS: {
         const int step = event.action == ACT_CH_PLUS ? 1 : -1;

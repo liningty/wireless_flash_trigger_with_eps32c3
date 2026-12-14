@@ -51,17 +51,20 @@ static void check_profile(void)
     assert(before.values.groups[0].level == 60 && before.values.groups[1].mode == GROUP_MODE_TTL);
     assert(before.values.sync_gap_ms == 5 && before.values.burst_count == 4);
     assert(before.values.multi.count == 3 && before.values.test_group == 0);
+    assert(before.values.radio_id == 0);
 
     settings_t next = before.values;
     next.groups[1].mode = GROUP_MODE_MULTI;
     next.multi = (multi_setting_t){.level = 80, .count = 7, .hz = 20};
     next.test_group = 2;
+    next.radio_id = 12;
     assert(settings_save(&next, before.revision) == ESP_OK);
     assert(legacy[2] == GROUP_MODE_TTL && legacy[21] == 0xff);
     assert(settings_init() == ESP_OK);
     const settings_snapshot_t revived = settings_get();
     assert(revived.persistent && revived.values.multi.level == 80 && revived.values.multi.count == 7);
     assert(revived.values.multi.hz == 20 && revived.values.test_group == 2);
+    assert(revived.values.radio_id == 12);
     assert(revived.values.groups[0].level == 60 && revived.values.groups[1].mode == GROUP_MODE_MULTI);
 
     next.multi = (multi_setting_t){.level = 20, .count = 8, .hz = 99};
@@ -96,7 +99,7 @@ static void check_frame(godox_property_t property, uint8_t address, uint8_t key,
     int peaks[97][4] = {{0}};
     uint8_t frame[12] = {0};
     unsigned tail = 0;
-    assert(godox_property_iq(property, test_iq, peaks));
+    assert(godox_property_iq(property, 0, test_iq, peaks));
     for (unsigned n = 0; n < 97; ++n) {
         const int *s = peaks[n];
         tail = s[0] * s[3] - s[1] * s[2] < 0;
@@ -105,6 +108,22 @@ static void check_frame(godox_property_t property, uint8_t address, uint8_t key,
     const uint8_t expected[] = {0xaa, 0xaa, 0xaa, 0xaa, 0xc3, 0x68, 0xc3, 0x68, 0xa9, address, key, value};
     assert(memcmp(frame, expected, sizeof(frame)) == 0);
     assert(tail == (value & 1));
+}
+
+static void check_short_frame(void)
+{
+    int peaks[97][4] = {{0}};
+    assert(godox_short_iq(0x09, 1, test_iq, peaks));
+    uint8_t frame[10] = {0};
+    unsigned tail = 0;
+    for (unsigned n = 0; n < 81; ++n) {
+        const int *s = peaks[n];
+        tail = s[0] * s[3] - s[1] * s[2] < 0;
+        if (n < 80) frame[n / 8] = (uint8_t)(frame[n / 8] << 1 | tail);
+    }
+    const uint8_t expected[] = {0xaa, 0xaa, 0xaa, 0xaa, 0x61, 0xb4, 0x61, 0xb4, 0xd5, 0x09};
+    assert(memcmp(frame, expected, sizeof(frame)) == 0);
+    assert(tail == 1);
 }
 
 static void check_radio(void)
@@ -144,12 +163,23 @@ static void check_ui(void)
     assert(hz.action == ACT_MULTI_STEP && hz.arg == 3);
     assert(ui_view_touch(&model, 125, 270).action == ACT_MULTI_SAVE);
     assert(ui_view_touch(&model, 195, 20).action == ACT_BACK);
+    model.page = PAGE_SETTINGS;
+    const ui_event_t idrow = ui_view_touch(&model, 120, 93);
+    assert(idrow.action == ACT_ID_OPEN);
+    model.page = PAGE_ID;
+    assert(ui_view_touch(&model, 46, 125).action == ACT_ID_DIGIT &&
+           ui_view_touch(&model, 46, 125).arg == 1);
+    assert(ui_view_touch(&model, 198, 201).arg == 9);
+    assert(ui_view_touch(&model, 46, 239).action == ACT_ID_OFF);
+    assert(ui_view_touch(&model, 198, 239).action == ACT_ID_BACKSPACE);
+    assert(ui_view_touch(&model, 120, 276).action == ACT_ID_CONFIRM);
 }
 
 int main(void)
 {
     check_profile();
     check_radio();
+    check_short_frame();
     check_ui();
     puts("v1 migration, persistence, Multi frames and touchscreen controls passed");
 }

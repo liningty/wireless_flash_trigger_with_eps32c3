@@ -98,7 +98,7 @@ IO18 ── 100nF ── GND（可选，抗干扰）
 3. 用镊子把 PC817 脚4 对脚3 短接一下，串口应出现 `camera sync edge`，屏幕计数加一；这验证了 GPIO 和固件链路。
 4. 串口发 `SYNC` 可模拟一次热靴触发；发 `FIRE` 可单独验证射频。
 5. 接上光耦和热靴适配器，先不接灯，按快门看串口是否出现 `camera sync edge`。
-6. 灯设为 CH14、ID OFF，V860 II 设 A 组，AD200 Pro II 设 B 组，再按快门实拍。
+6. 灯设为 CH14；V860 II 设 A 组并保持 ID OFF，AD200 Pro II 设 B 组；若要用识别号，把 AD200 Pro II 的 ID 设为与触发器相同（01–99），再按快门实拍。
 
 串口命令：
 
@@ -110,6 +110,7 @@ SYNC           模拟一次热靴下降沿
 POWER A 1/128  设置 A 组档位并下发
 POWER B 1/64   设置 B 组档位并下发
 MODE B TTL     把 B 组设为 TTL（仅 A-C；无相机测光）
+ID 1           无线 ID 设为 01；ID 0 恢复 OFF
 HS OFF / HS ON 临时关闭/开启热靴输入
 ```
 

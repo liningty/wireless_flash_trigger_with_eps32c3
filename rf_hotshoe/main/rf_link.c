@@ -15,6 +15,7 @@
 #include "godox_property.h"
 #include "hardware/port.h"
 #include "settings.h"
+#include "speaker.h"
 
 #define TAG "rf"
 
@@ -32,7 +33,7 @@ enum frame { PREPARE, TEST, UNPREPARE, SHUTTER, FRAME_COUNT };
 extern const uint8_t iq_start[] asm("_binary_ch14_packed_bin_start");
 extern const uint8_t iq_end[] asm("_binary_ch14_packed_bin_end");
 
-typedef enum { JOB_FIRE, JOB_GROUP, JOB_APPLY_ALL, JOB_CHANNEL } job_type_t;
+typedef enum { JOB_FIRE, JOB_GROUP, JOB_APPLY_ALL, JOB_CHANNEL, JOB_ID } job_type_t;
 
 typedef struct {
     job_type_t type;
@@ -48,6 +49,7 @@ static portMUX_TYPE status_lock = portMUX_INITIALIZER_UNLOCKED;
 static QueueHandle_t jobs;
 static rf_status_t status;
 static bool test_resident;
+static uint8_t resident_id;
 static bool multi_test_running;
 static volatile bool burst_cancel;
 static volatile bool burst_active;
@@ -103,33 +105,41 @@ static bool emit_copies(unsigned count, int minimum_us)
     return ok;
 }
 
-static esp_err_t load_frame(enum frame frame)
+static esp_err_t load_frame(enum frame frame, uint8_t radio_id)
 {
-    /* ch14_packed.bin already has the RF bank's word layout, so a bulk copy
-     * replaces 16,320 per-sample calls and keeps the compatibility sequence
-     * inside one camera-sync window. */
-    const void *words = iq_start + frame * IQ_SAMPLES * sizeof(uint32_t);
-    return espsdrtx_load_words(words, IQ_SAMPLES);
+    test_resident = false;
+    if (radio_id == 0) {
+        /* ch14_packed.bin already has the RF bank's word layout, so a bulk
+         * copy replaces 16,320 per-sample calls. */
+        const void *words = iq_start + frame * IQ_SAMPLES * sizeof(uint32_t);
+        return espsdrtx_load_words(words, IQ_SAMPLES);
+    }
+    static const uint8_t commands[] = {0x11, 0x09, 0x21, 0x19};
+    return godox_short_iq(commands[frame], radio_id, espsdrtx_put, NULL)
+           ? ESP_OK : ESP_FAIL;
 }
 
 /* Keep the trigger frame resident in the RF bank so a camera sync can emit it
- * without a 64 KiB reload. Loading a property frame overwrites the bank. */
-static esp_err_t ensure_test_frame(void)
+ * without a 64 KiB reload or a frame regeneration. Loading a property frame
+ * overwrites the bank. */
+static esp_err_t ensure_test_frame(uint8_t radio_id)
 {
-    if (test_resident) {
+    if (test_resident && resident_id == radio_id) {
         return ESP_OK;
     }
-    const esp_err_t err = load_frame(TEST);
+    const esp_err_t err = load_frame(TEST, radio_id);
     if (err == ESP_OK) {
         test_resident = true;
+        resident_id = radio_id;
     }
     return err;
 }
 
-static bool transmit_property(godox_property_t property)
+static bool transmit_property(godox_property_t property, uint8_t radio_id)
 {
     test_resident = false;
-    if (!godox_property_iq(property, espsdrtx_put, NULL) || !emit_copies(2, 397)) {
+    if (!godox_property_iq(property, radio_id, espsdrtx_put, NULL) ||
+        !emit_copies(2, 397)) {
         return false;
     }
     vTaskDelay(pdMS_TO_TICKS(PROPERTY_GAP_MS) + 1);
@@ -141,7 +151,7 @@ static bool transmit_profile(const settings_t *profile, uint8_t group, bool stan
     godox_property_t properties[GODOX_GROUP_PROPERTY_MAX];
     const unsigned count = godox_group_properties(profile, group, standby, properties);
     for (unsigned i = 0; i < count; ++i) {
-        if (!transmit_property(properties[i])) {
+        if (!transmit_property(properties[i], profile->radio_id)) {
             return false;
         }
     }
@@ -162,7 +172,7 @@ static bool apply_group_now(uint8_t group)
     }
 
     const bool sent = transmit_profile(&snapshot.values, group, false);
-    const bool ok = (ensure_test_frame() == ESP_OK) && sent;
+    const bool ok = (ensure_test_frame(snapshot.values.radio_id) == ESP_OK) && sent;
     portENTER_CRITICAL(&status_lock);
     status.last_power_us = esp_timer_get_time();
     status.last_power_ok = ok;
@@ -215,30 +225,30 @@ static int64_t trigger_sequence(const settings_t *profile, bool camera)
     const bool full = !camera || profile->full_sequence;
     if (full) {
         test_resident = false;
-        if (load_frame(PREPARE) != ESP_OK || !emit_copies(1, 393)) return 0;
+        if (load_frame(PREPARE, profile->radio_id) != ESP_OK || !emit_copies(1, 393)) return 0;
         if (camera) esp_rom_delay_us((uint32_t)profile->sync_gap_ms * 1000u);
         else vTaskDelay(pdMS_TO_TICKS(PROPERTY_GAP_MS) + 1);
     }
 
     /* The fast camera path normally already has TEST in the RF SRAM. */
-    if (ensure_test_frame() != ESP_OK) return 0;
+    if (ensure_test_frame(profile->radio_id) != ESP_OK) return 0;
     const int64_t test_us = esp_timer_get_time();
     const bool ok = emit_copies(2, 393);
     if (full) {
         if (camera) esp_rom_delay_us(5000);
         else vTaskDelay(pdMS_TO_TICKS(PROPERTY_GAP_MS) + 1);
         test_resident = false;
-        if (load_frame(UNPREPARE) == ESP_OK) emit_copies(2, 393);
+        if (load_frame(UNPREPARE, profile->radio_id) == ESP_OK) emit_copies(2, 393);
     }
     return ok ? test_us : 0;
 }
 
-static int64_t trigger_multi(const multi_setting_t *multi)
+static int64_t trigger_multi(const multi_setting_t *multi, uint8_t radio_id)
 {
     /* X1T-N's camera path disables HSS and arms the receivers before D5 19. */
-    if (!transmit_property((godox_property_t){0, 0xb3, 0}) ||
-        !transmit_property((godox_property_t){0, 0xb4, 2}) ||
-        load_frame(SHUTTER) != ESP_OK) {
+    if (!transmit_property((godox_property_t){0, 0xb3, 0}, radio_id) ||
+        !transmit_property((godox_property_t){0, 0xb4, 2}, radio_id) ||
+        load_frame(SHUTTER, radio_id) != ESP_OK) {
         return 0;
     }
     const int64_t shutter_us = esp_timer_get_time();
@@ -249,7 +259,7 @@ static int64_t trigger_multi(const multi_setting_t *multi)
     ESP_LOGI(TAG, "MULTI shutter D5 19 count=%u hz=%u release in %u ms",
              (unsigned)multi->count, (unsigned)multi->hz, train_ms + MULTI_RELEASE_GUARD_MS);
     vTaskDelay(pdMS_TO_TICKS(train_ms + MULTI_RELEASE_GUARD_MS) + 1);
-    if (load_frame(UNPREPARE) == ESP_OK) emit_copies(2, 393);
+    if (load_frame(UNPREPARE, radio_id) == ESP_OK) emit_copies(2, 393);
     return sent ? shutter_us : 0;
 }
 
@@ -267,14 +277,14 @@ static void fire_now(const rf_job_t *job)
     portEXIT_CRITICAL(&status_lock);
 
     const bool prepared = camera || job->source == RF_SRC_BURST ||
-                          ((!multi_test || transmit_property((godox_property_t){0, 0xc0, 2})) &&
+                          ((!multi_test || transmit_property((godox_property_t){0, 0xc0, 2}, profile.radio_id)) &&
                            prepare_test_groups(&profile, job->group, &muted));
     int64_t test_us = 0;
     if (prepared) {
-        test_us = multi_test ? trigger_multi(&profile.multi) : trigger_sequence(&profile, camera);
+        test_us = multi_test ? trigger_multi(&profile.multi, profile.radio_id) : trigger_sequence(&profile, camera);
     }
     restore_test_groups(&profile, muted);
-    if (multi_test || test_us || muted) ensure_test_frame();
+    if (multi_test || test_us || muted) ensure_test_frame(profile.radio_id);
 
     const uint32_t latency = test_us ?
         (uint32_t)(test_us - (job->edge_us > 0 ? job->edge_us : job->request_us)) : 0;
@@ -291,6 +301,13 @@ static void fire_now(const rf_job_t *job)
     status.firing = false;
     multi_test_running = false;
     portEXIT_CRITICAL(&status_lock);
+    if (test_us) {
+        if (camera || !job->group) {
+            speaker_notify_pattern(1, true);
+        } else {
+            speaker_notify_pattern((uint8_t)job->group, false);
+        }
+    }
     if (test_us) {
         ESP_LOGI(TAG, "FIRE src=%d ch=%u sequence=%s scope=%c latency=%luus",
                  (int)job->source, (unsigned)profile.channel,
@@ -350,7 +367,8 @@ static void rf_task(void *arg)
         status.failed = false;
         status.error[0] = 0;
         portEXIT_CRITICAL(&status_lock);
-        ESP_LOGI(TAG, "radio ready ch=%u id=off", (unsigned)initial.values.channel);
+        ESP_LOGI(TAG, "radio ready ch=%u id=%s", (unsigned)initial.values.channel,
+                 initial.values.radio_id ? "on" : "off");
         if (initial.values.boot_apply_power) {
             for (uint8_t group = 1; group <= GROUP_COUNT; ++group) {
                 const group_setting_t *g = &initial.values.groups[group - 1];
@@ -360,7 +378,7 @@ static void rf_task(void *arg)
             }
             apply_all_now();
         } else {
-            ensure_test_frame();
+            ensure_test_frame(initial.values.radio_id);
         }
     }
 
@@ -381,6 +399,12 @@ static void rf_task(void *arg)
             break;
         case JOB_APPLY_ALL:
             apply_all_now();
+            break;
+        case JOB_ID:
+            test_resident = false;
+            ensure_test_frame(settings_get().values.radio_id);
+            ESP_LOGI(TAG, "radio id refreshed: %s",
+                     settings_get().values.radio_id ? "on" : "off");
             break;
         case JOB_CHANNEL: {
             const esp_err_t tune = espsdrtx_tune(channel_khz(job.channel), 0);
@@ -481,6 +505,13 @@ void rf_link_apply_group(uint8_t group)
 void rf_link_apply_all(void)
 {
     const rf_job_t job = {.type = JOB_APPLY_ALL};
+    post(&job);
+}
+
+void rf_link_set_id(uint8_t radio_id)
+{
+    (void)radio_id;
+    const rf_job_t job = {.type = JOB_ID};
     post(&job);
 }
 

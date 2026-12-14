@@ -24,6 +24,7 @@ static const box_t ch_pill = {116, 10, 64, 26};
 static const box_t settings_btn = {186, 10, 42, 26};
 static const box_t back_btn = {176, 10, 52, 26};
 static const box_t status_card = {12, 46, 216, 78};
+static const box_t id_pill = {150, 54, 64, 26};
 static const box_t scope_btn = {10, 252, 57, 48};
 static const box_t test_btn = {74, 252, 84, 48};
 static const box_t burst_btn = {168, 252, 62, 48};
@@ -48,7 +49,7 @@ static box_t level_cell(int index)
 
 static box_t settings_row(int index)
 {
-    return (box_t){12, 50 + index * 38, 216, 34};
+    return (box_t){12, 44 + index * 34, 216, 30};
 }
 
 static box_t channel_minus(void) { return (box_t){30, 180, 70, 60}; }
@@ -69,6 +70,14 @@ static box_t scope_cell(int group)
 {
     return (box_t){12 + (group % 2) * 114, 78 + (group / 2) * 55, 102, 48};
 }
+
+static box_t id_key(int index)
+{
+    return (box_t){12 + (index % 3) * 76, 108 + (index / 3) * 38, 68, 34};
+}
+
+static const box_t id_confirm_btn = {60, 260, 120, 32};
+static const box_t id_display = {60, 46, 120, 54};
 
 static bool contains(box_t box, int x, int y)
 {
@@ -269,6 +278,15 @@ static void status_card_render(const strip_t *strip, const ui_model_t *model)
     fill(strip, (box_t){status_card.x, status_card.y + 8, 3, status_card.h - 16}, accent);
     text_at(strip, 26, 54, LARGE, title, accent);
 
+    char id[10];
+    if (model->settings.radio_id) {
+        snprintf(id, sizeof(id), "ID %02u", (unsigned)model->settings.radio_id);
+    } else {
+        snprintf(id, sizeof(id), "ID OFF");
+    }
+    button(strip, id_pill, id, SMALL, RAISED,
+           model->settings.radio_id ? MINT : MUTED);
+
     uint16_t sub_ink = MUTED;
     if (model->notice_active) {
         subtitle = model->notice;
@@ -458,12 +476,12 @@ static void settings_page(const strip_t *strip, const ui_model_t *model)
     text_at(strip, 12, 8, LARGE, "设置", WHITE);
 
     static const char *const labels[] = {
-        "频道", "触发序列", "热靴触发", "同步间隔", "屏幕亮度", "开机下发", "恢复默认",
+        "频道", "识别号", "触发序列", "热靴触发", "同步间隔", "屏幕亮度", "开机下发", "恢复默认",
     };
     static const char *const brightness[] = {"低", "中", "高"};
-    for (int row = 0; row < 7; ++row) {
+    for (int row = 0; row < 8; ++row) {
         rounded(strip, settings_row(row), CARD);
-        text_at(strip, 22, settings_row(row).y + 8, SMALL, labels[row], WHITE);
+        text_at(strip, 22, settings_row(row).y + 7, SMALL, labels[row], WHITE);
         char value[16];
         uint16_t ink = MUTED;
         switch (row) {
@@ -472,20 +490,28 @@ static void settings_page(const strip_t *strip, const ui_model_t *model)
             ink = MINT;
             break;
         case 1:
+            if (model->settings.radio_id) {
+                snprintf(value, sizeof(value), "%02u", (unsigned)model->settings.radio_id);
+            } else {
+                snprintf(value, sizeof(value), "OFF");
+            }
+            ink = model->settings.radio_id ? MINT : MUTED;
+            break;
+        case 2:
             snprintf(value, sizeof(value), "%s", model->settings.full_sequence ? "兼容" : "快速");
             ink = model->settings.full_sequence ? AMBER : MINT;
             break;
-        case 2:
+        case 3:
             snprintf(value, sizeof(value), "%s", model->settings.hotshoe ? "开" : "关");
             ink = model->settings.hotshoe ? MINT : MUTED;
             break;
-        case 3:
+        case 4:
             snprintf(value, sizeof(value), "%u ms", (unsigned)model->settings.sync_gap_ms);
             break;
-        case 4:
+        case 5:
             snprintf(value, sizeof(value), "%s", brightness[model->settings.brightness]);
             break;
-        case 5:
+        case 6:
             snprintf(value, sizeof(value), "%s", model->settings.boot_apply_power ? "开" : "关");
             ink = model->settings.boot_apply_power ? MINT : MUTED;
             break;
@@ -494,8 +520,41 @@ static void settings_page(const strip_t *strip, const ui_model_t *model)
             ink = RED;
             break;
         }
-        text_right(strip, 216, settings_row(row).y + 8, SMALL, value, ink);
+        text_right(strip, 216, settings_row(row).y + 7, SMALL, value, ink);
     }
+}
+
+static void id_page(const strip_t *strip, const ui_model_t *model)
+{
+    text_at(strip, 12, 8, LARGE, "识别号", WHITE);
+
+    rounded(strip, id_display, CARD);
+    text_at(strip, id_display.x + 12, id_display.y + 6, SMALL, "无线 ID", MUTED);
+    char value[8];
+    if (model->id_digits == 0) {
+        if (model->settings.radio_id) {
+            snprintf(value, sizeof(value), "%02u", (unsigned)model->settings.radio_id);
+        } else {
+            snprintf(value, sizeof(value), "OFF");
+        }
+    } else if (model->id_entry == 0) {
+        snprintf(value, sizeof(value), "OFF");
+    } else {
+        snprintf(value, sizeof(value), "%02u", (unsigned)model->id_entry);
+    }
+    text_in(strip, (box_t){id_display.x, id_display.y + 20, id_display.w, 30},
+            value, LARGE, MINT);
+
+    static const char *const keys[] = {
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "OFF", "0", "←",
+    };
+    for (int index = 0; index < 12; ++index) {
+        const bool off_key = index == 9;
+        button(strip, id_key(index), keys[index], off_key ? SMALL : MEDIUM, CARD,
+               off_key ? AMBER : WHITE);
+    }
+    button(strip, id_confirm_btn, "确定", MEDIUM, MINT, BG);
+    text_at(strip, 12, 298, SMALL, "0 = OFF，灯体也要设同一 ID", MUTED);
 }
 
 static void channel_page(const strip_t *strip, const ui_model_t *model)
@@ -561,6 +620,9 @@ void ui_render_strip(const ui_model_t *model, int top, uint16_t *pixels)
     case PAGE_TEST_SCOPE:
         test_scope_page(&strip, model);
         break;
+    case PAGE_ID:
+        id_page(&strip, model);
+        break;
     }
 }
 
@@ -589,6 +651,9 @@ ui_event_t ui_view_touch(const ui_model_t *model, int x, int y)
         }
         if (contains(settings_btn, x, y)) {
             return (ui_event_t){ACT_SETTINGS_OPEN, 0};
+        }
+        if (contains(id_pill, x, y)) {
+            return (ui_event_t){ACT_ID_OPEN, 0};
         }
         for (int index = 0; index < GROUP_COUNT; ++index) {
             if (contains(group_tile(index), x, y)) {
@@ -670,20 +735,34 @@ ui_event_t ui_view_touch(const ui_model_t *model, int x, int y)
         break;
 
     case PAGE_SETTINGS:
-        for (int row = 0; row < 7; ++row) {
+        for (int row = 0; row < 8; ++row) {
             if (!contains(settings_row(row), x, y)) {
                 continue;
             }
             switch (row) {
             case 0: return (ui_event_t){ACT_CHANNEL_OPEN, 1};
-            case 1: return (ui_event_t){ACT_SEQ_TOGGLE, 0};
-            case 2: return (ui_event_t){ACT_HS_TOGGLE, 0};
-            case 3: return (ui_event_t){ACT_GAP_CYCLE, 0};
-            case 4: return (ui_event_t){ACT_BRIGHTNESS_CYCLE, 0};
-            case 5: return (ui_event_t){ACT_BOOT_POWER_TOGGLE, 0};
+            case 1: return (ui_event_t){ACT_ID_OPEN, 0};
+            case 2: return (ui_event_t){ACT_SEQ_TOGGLE, 0};
+            case 3: return (ui_event_t){ACT_HS_TOGGLE, 0};
+            case 4: return (ui_event_t){ACT_GAP_CYCLE, 0};
+            case 5: return (ui_event_t){ACT_BRIGHTNESS_CYCLE, 0};
+            case 6: return (ui_event_t){ACT_BOOT_POWER_TOGGLE, 0};
             default: return (ui_event_t){ACT_RESET_OPEN, 0};
             }
         }
+        break;
+
+    case PAGE_ID:
+        for (int index = 0; index < 12; ++index) {
+            if (!contains(id_key(index), x, y)) {
+                continue;
+            }
+            if (index == 9) return (ui_event_t){ACT_ID_OFF, 0};
+            if (index == 10) return (ui_event_t){ACT_ID_DIGIT, 0};
+            if (index == 11) return (ui_event_t){ACT_ID_BACKSPACE, 0};
+            return (ui_event_t){ACT_ID_DIGIT, index + 1};
+        }
+        if (contains(id_confirm_btn, x, y)) return (ui_event_t){ACT_ID_CONFIRM, 0};
         break;
 
     case PAGE_CHANNEL:

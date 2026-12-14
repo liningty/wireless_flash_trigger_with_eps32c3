@@ -10,6 +10,7 @@
 #include "hotshoe.h"
 #include "rf_link.h"
 #include "settings.h"
+#include "speaker.h"
 
 #define TAG "console"
 
@@ -39,8 +40,11 @@ static void status(void)
 {
     const settings_snapshot_t snapshot = settings_get();
     const rf_status_t rf = rf_link_status();
-    printf("SET ch=%u hotshoe=%u brightness=%u gap=%ums seq=%s burst=%u/%ums persistent=%u boot_apply=%u\n",
+    char id[4];
+    snprintf(id, sizeof(id), "%02u", (unsigned)snapshot.values.radio_id);
+    printf("SET ch=%u id=%s hotshoe=%u brightness=%u gap=%ums seq=%s burst=%u/%ums persistent=%u boot_apply=%u\n",
            (unsigned)snapshot.values.channel,
+           snapshot.values.radio_id ? id : "OFF",
            (unsigned)snapshot.values.hotshoe, (unsigned)snapshot.values.brightness,
            (unsigned)snapshot.values.sync_gap_ms,
            snapshot.values.full_sequence ? "full" : "fast",
@@ -123,6 +127,21 @@ static void handle(char *line)
         puts("simulated camera sync");
         return;
     }
+    if (strncmp(line, "BEEP", 4) == 0) {
+        if (strcmp(line + 4, " LONG") == 0) {
+            speaker_notify_pattern(1, true);
+            puts("long beep queued");
+        } else {
+            long count = 1;
+            if (line[4] && (!parse_long(line + 4, &count) || count < 1 || count > 6)) {
+                puts("use BEEP 1-6 or BEEP LONG");
+                return;
+            }
+            speaker_notify_pattern((uint8_t)count, false);
+            printf("beep %ld queued\n", count);
+        }
+        return;
+    }
     if (strcmp(line, "STOP") == 0) {
         rf_link_stop_burst();
         puts("burst stop requested");
@@ -133,9 +152,9 @@ static void handle(char *line)
         return;
     }
     if (strcmp(line, "HELP") == 0 || strcmp(line, "?") == 0) {
-        puts("FIRE [ALL|A-F] | TESTGROUP ALL|A-F | SYNC | STATUS | HS ON|OFF | CH n | GAP n | "
-             "SEQ FAST|FULL | POWER A-F 1/128 | MODE A-F M|TTL|OFF | MODE B MULTI | "
-             "MULTI B 1/128 3 5 | BURST n ms | STOP");
+        puts("FIRE [ALL|A-F] | TESTGROUP ALL|A-F | SYNC | STATUS | HS ON|OFF | CH n | ID 0-99 | "
+             "GAP n | SEQ FAST|FULL | POWER A-F 1/128 | MODE A-F M|TTL|OFF | MODE B MULTI | "
+             "MULTI B 1/128 3 5 | BEEP 1-6|LONG | BURST n ms | STOP");
         return;
     }
     const settings_snapshot_t snapshot = settings_get();
@@ -172,6 +191,19 @@ static void handle(char *line)
         if (!save_current(&next, &snapshot)) return;
         hotshoe_set_enabled(next.hotshoe != 0);
         printf("hotshoe %s\n", next.hotshoe ? "on" : "off");
+        return;
+    }
+    if (strncmp(line, "ID ", 3) == 0) {
+        long id;
+        if (!parse_long(line + 3, &id) || id < 0 || id > 99) {
+            puts("use ID 0..99 (0=OFF)");
+            return;
+        }
+        next.radio_id = (uint8_t)id;
+        if (!save_current(&next, &snapshot)) return;
+        rf_link_set_id(next.radio_id);
+        rf_link_apply_all();
+        printf("radio id %ld queued; groups re-sent\n", id);
         return;
     }
     if (strncmp(line, "CH ", 3) == 0) {

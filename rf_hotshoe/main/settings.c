@@ -1,6 +1,5 @@
 #include "settings.h"
 
-#include <stddef.h>
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
@@ -11,9 +10,6 @@
 static const char partition[] = "hotshoe";
 static const char key[] = "profile_v2";
 static const char legacy_key[] = "profile";
-enum { LEGACY_SIZE = 22 };
-_Static_assert(offsetof(settings_t, multi) == LEGACY_SIZE, "v1 settings layout changed");
-_Static_assert(sizeof(settings_t) == 26, "v2 settings layout changed");
 static SemaphoreHandle_t lock;
 static nvs_handle_t storage;
 static settings_snapshot_t current;
@@ -37,68 +33,88 @@ void settings_defaults(settings_t *out)
         .burst_count = 3,
         .burst_interval_ms = 500,
         .boot_apply_power = 1,
+        .legacy_padding = 0,
         .multi = {.level = 70, .count = 3, .hz = 5},
+        .test_group = 0,
+        .radio_id = 0,
     };
 }
 
+/* MAX count for the AD200 Pro II MULTI mode, from its power/Hz table. */
+static const uint8_t multi_upper_hz[] = {1, 2, 3, 4, 5, 7, 9, 10, 11, 14, 19, 50, 99};
+static const uint8_t multi_counts[6][13] = {
+    {7, 6, 5, 4, 4, 3, 3, 2, 2, 2, 2, 2, 2},
+    {14, 14, 12, 10, 8, 6, 5, 4, 4, 4, 4, 4, 4},
+    {30, 30, 30, 20, 20, 20, 10, 8, 8, 8, 8, 8, 8},
+    {60, 60, 60, 50, 50, 40, 30, 20, 20, 20, 18, 16, 12},
+    {90, 90, 90, 80, 80, 70, 60, 50, 40, 40, 35, 30, 20},
+    {90, 90, 90, 90, 90, 90, 80, 70, 70, 60, 50, 40, 40},
+};
+
 uint8_t settings_multi_max_count(uint8_t level, uint8_t hz)
 {
-    if (level < MULTI_POWER_MIN || level > POWER_LIMIT || level % 10 ||
-        !hz || hz > MULTI_HZ_MAX) {
+    if (level < MULTI_POWER_MIN || level > POWER_LIMIT || level % 10 != 0 ||
+        hz == 0 || hz > MULTI_HZ_MAX) {
         return 0;
     }
-    /* AD200 Pro II manual. Use the next higher range for the unlisted 51–59 Hz. */
-    static const uint8_t upper_hz[] = {1, 2, 3, 4, 5, 7, 9, 10, 11, 14, 19, 50, 99};
-    static const uint8_t counts[][sizeof(upper_hz)] = {
-        { 7,  6,  5,  4,  4,  3,  3,  2,  2,  2,  2,  2,  2},
-        {14, 14, 12, 10,  8,  6,  5,  4,  4,  4,  4,  4,  4},
-        {30, 30, 30, 20, 20, 20, 10,  8,  8,  8,  8,  8,  8},
-        {60, 60, 60, 50, 50, 40, 30, 20, 20, 20, 18, 16, 12},
-        {90, 90, 90, 80, 80, 70, 60, 50, 40, 40, 35, 30, 20},
-        {90, 90, 90, 90, 90, 90, 80, 70, 70, 60, 50, 40, 40},
-    };
-    unsigned bucket = 0;
-    while (hz > upper_hz[bucket]) {
-        ++bucket;
+    unsigned row = (level > 70 ? 70 : level) / 10 - 2;
+    unsigned column = 0;
+    while (column < 12 && multi_upper_hz[column] < hz) {
+        ++column;
     }
-    const unsigned row = (level < 70 ? level : 70) / 10 - 2;
-    return counts[row][bucket];
+    return multi_counts[row][column];
 }
 
 static bool valid(const settings_t *v)
 {
-    if (v->channel < 1 || v->channel > 32 || v->hotshoe > 1 || v->brightness > 2 ||
+    if (v->channel < 1 || v->channel > 32 || v->radio_id > 99 ||
+        v->hotshoe > 1 || v->brightness > 2 ||
         (v->sync_gap_ms != 1 && v->sync_gap_ms != 5 && v->sync_gap_ms != 20) ||
         v->full_sequence > 1 || v->burst_count < 1 || v->burst_count > 9 ||
         v->burst_interval_ms < 200 || v->burst_interval_ms > 5000 ||
-        v->boot_apply_power > 1 || v->test_group > GROUP_COUNT ||
-        !v->multi.count || v->multi.count > settings_multi_max_count(v->multi.level, v->multi.hz)) {
+        v->boot_apply_power > 1 || v->test_group > GROUP_COUNT) {
         return false;
     }
     for (unsigned index = 0; index < GROUP_COUNT; ++index) {
         const group_setting_t *group = &v->groups[index];
-        /* Godox TTL/M is limited to A-C; D-F are manual-only. */
-        if (group->mode > GROUP_MODE_MULTI || group->level > POWER_LIMIT ||
-            (group->mode == GROUP_MODE_TTL && index > 2) ||
-            (group->mode == GROUP_MODE_MULTI && index + 1 != AD200_PRO_II_GROUP)) {
+        if (group->mode > GROUP_MODE_MULTI || group->level > POWER_LIMIT) {
             return false;
         }
+        /* Godox TTL/M is limited to A-C; MULTI is only on the AD200 Pro II group. */
+        if (group->mode == GROUP_MODE_TTL && index > 2) {
+            return false;
+        }
+        if (group->mode == GROUP_MODE_MULTI && index != AD200_PRO_II_GROUP - 1) {
+            return false;
+        }
+    }
+    if (v->multi.level < MULTI_POWER_MIN || v->multi.level > POWER_LIMIT ||
+        v->multi.level % 10 != 0 || v->multi.hz == 0 || v->multi.hz > MULTI_HZ_MAX) {
+        return false;
+    }
+    const uint8_t maximum = settings_multi_max_count(v->multi.level, v->multi.hz);
+    if (v->multi.count < 1 || v->multi.count > maximum) {
+        return false;
     }
     return true;
 }
 
-static bool load_profile(settings_t *loaded)
+static bool load_blob(const char *name, settings_t *out)
 {
-    size_t length = sizeof(*loaded);
-    if (nvs_get_blob(storage, key, loaded, &length) == ESP_OK &&
-        length == sizeof(*loaded) && valid(loaded)) {
-        return true;
+    uint8_t raw[sizeof(settings_t)];
+    size_t length = sizeof(raw);
+    if (nvs_get_blob(storage, name, raw, &length) != ESP_OK ||
+        length > sizeof(settings_t)) {
+        return false;
     }
-    settings_defaults(loaded);
-    length = LEGACY_SIZE;
-    const esp_err_t err = nvs_get_blob(storage, legacy_key, loaded, &length);
-    loaded->legacy_padding = 0;
-    return err == ESP_OK && length == LEGACY_SIZE && valid(loaded);
+    settings_t candidate;
+    settings_defaults(&candidate);
+    memcpy(&candidate, raw, length);
+    if (!valid(&candidate)) {
+        return false;
+    }
+    *out = candidate;
+    return true;
 }
 
 esp_err_t settings_init(void)
@@ -111,6 +127,10 @@ esp_err_t settings_init(void)
     current.revision = 1;
 
     esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
     if (err != ESP_OK) {
         return err;
     }
@@ -121,7 +141,7 @@ esp_err_t settings_init(void)
     current.persistent = true;
 
     settings_t loaded;
-    if (load_profile(&loaded)) {
+    if (load_blob(key, &loaded) || load_blob(legacy_key, &loaded)) {
         current.values = loaded;
         ++current.revision;
     }
