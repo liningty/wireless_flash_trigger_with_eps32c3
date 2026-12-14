@@ -1,5 +1,7 @@
 # 两个演进方向：尼康热靴版 / 手机补光版
 
+> 注：本文是早期硬件分析。当前产品形态与手机 App 的决定见 [三种硬件形态](three-product-forms.md) 和 [Android App](../../android_app/README.md)。
+
 ## 结论摘要
 
 | 方向 | 核心硬件 | 关键约束 |

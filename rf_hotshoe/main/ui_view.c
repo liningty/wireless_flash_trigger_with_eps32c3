@@ -78,6 +78,9 @@ static box_t id_key(int index)
 
 static const box_t id_confirm_btn = {60, 260, 120, 32};
 static const box_t id_display = {60, 46, 120, 54};
+static const box_t receiver_btn = {74, 10, 94, 26};
+
+static box_t receiver_row(int index) { return (box_t){12, 54 + index * 54, 216, 46}; }
 
 static bool contains(box_t box, int x, int y)
 {
@@ -223,9 +226,9 @@ static uint16_t mode_color(uint8_t mode)
            mode == GROUP_MODE_TTL ? AMBER : MUTED;
 }
 
-static int level_count(uint8_t group)
+static int level_count(const ui_model_t *model)
 {
-    return settings_power_limit(group) / 10 + 1;
+    return settings_power_limit(&model->settings, model->group + 1) / 10 + 1;
 }
 
 static uint16_t state_accent(const ui_model_t *model, const char **title, const char **subtitle)
@@ -352,17 +355,20 @@ static void group_page(const strip_t *strip, const ui_model_t *model)
     char title[8];
     snprintf(title, sizeof(title), "%c 组", (char)('A' + model->group));
     text_at(strip, 12, 8, LARGE, title, WHITE);
-    text_in(strip, (box_t){75, 10, 91, 26}, "< A-F >", SMALL, MUTED);
+    const receiver_model_t receiver = model->settings.receivers[model->group];
+    const char *name = receiver ? settings_receiver_name(receiver) : "通用灯型";
+    button(strip, receiver_btn, name, SMALL, RAISED, MINT);
 
     const group_setting_t *group = &model->settings.groups[model->group];
     static const char *const captions[] = {"手动", "TTL", "关闭", "Multi"};
     static const uint8_t modes[] = {GROUP_MODE_M, GROUP_MODE_TTL, GROUP_MODE_OFF, GROUP_MODE_MULTI};
-    const bool multi_available = model->group + 1 == AD200_PRO_II_GROUP;
+    const bool multi_available = receiver == RECEIVER_AD200_PRO_II;
     for (int index = 0; index < (multi_available ? 4 : 3); ++index) {
         const bool selected = group->mode == modes[index];
-        const bool ttl_blocked = index == 1 && model->group > 2;
+        const bool blocked = (index == 1 && model->group > 2) ||
+                             (index == 3 && !settings_can_multi(&model->settings, model->group + 1));
         const uint16_t surface = selected ? mode_color(group->mode) : CARD;
-        const uint16_t ink = selected ? BG : ttl_blocked ? MUTED : WHITE;
+        const uint16_t ink = selected ? BG : blocked ? MUTED : WHITE;
         button(strip, mode_box(index, multi_available), captions[index], multi_available ? SMALL : MEDIUM,
                surface, ink);
     }
@@ -381,7 +387,7 @@ static void group_page(const strip_t *strip, const ui_model_t *model)
     const char *hint = group->mode == GROUP_MODE_M ? "手动功率 · 点选立即下发" :
                        group->mode == GROUP_MODE_TTL ? "TTL 固定档位 · 无相机测光" :
                        "关闭 · 该组不参与引闪";
-    text_at(strip, 12, 100, SMALL, hint, MUTED);
+    text_at(strip, 12, 100, SMALL, model->notice_active ? model->notice : hint, MUTED);
 
     if (group->mode == GROUP_MODE_OFF) {
         rounded(strip, (box_t){12, 124, 216, 120}, CARD);
@@ -391,7 +397,7 @@ static void group_page(const strip_t *strip, const ui_model_t *model)
         return;
     }
 
-    const int count = level_count(model->group + 1);
+    const int count = level_count(model);
     for (int index = 0; index < count; ++index) {
         const bool selected = attenuation_list[index] == group->level;
         button(strip, level_cell(index), settings_power_label(attenuation_list[index]),
@@ -401,7 +407,9 @@ static void group_page(const strip_t *strip, const ui_model_t *model)
 
 static void multi_page(const strip_t *strip, const ui_model_t *model)
 {
-    text_at(strip, 12, 8, LARGE, "B 组 Multi", WHITE);
+    char title[16];
+    snprintf(title, sizeof(title), "%c 组 Multi", (char)('A' + model->group));
+    text_at(strip, 12, 8, LARGE, title, WHITE);
     static const char *const labels[] = {"功率", "次数", "频率"};
     const multi_setting_t draft = model->multi_edit;
     char count[8], hz[12], limit[22];
@@ -419,6 +427,24 @@ static void multi_page(const strip_t *strip, const ui_model_t *model)
     snprintf(limit, sizeof(limit), "最多 %u 次", (unsigned)settings_multi_max_count(draft.level, draft.hz));
     text_at(strip, 12, 222, SMALL, model->notice_active ? model->notice : limit, MUTED);
     button(strip, multi_save_btn, "保存并启用", MEDIUM, MINT, BG);
+}
+
+static void receiver_page(const strip_t *strip, const ui_model_t *model)
+{
+    char title[20];
+    snprintf(title, sizeof(title), "%c 组灯型", (char)('A' + model->group));
+    text_at(strip, 12, 8, LARGE, title, WHITE);
+    for (int index = 0; index < RECEIVER_COUNT; ++index) {
+        const box_t row = receiver_row(index);
+        const bool selected = index == model->settings.receivers[model->group];
+        const uint16_t ink = selected ? BG : WHITE;
+        const uint8_t limit = settings_receiver_power_limit(index);
+        rounded(strip, row, selected ? MINT : CARD);
+        text_at(strip, row.x + 10, row.y + 12, MEDIUM,
+                index ? settings_receiver_name(index) : "通用灯型", ink);
+        text_right(strip, row.x + row.w - 12, row.y + 14, SMALL, settings_power_label(limit), ink);
+    }
+    text_at(strip, 12, 278, SMALL, "右侧为最低功率", MUTED);
 }
 
 static void test_scope_page(const strip_t *strip, const ui_model_t *model)
@@ -462,7 +488,7 @@ static void burst_page(const strip_t *strip, const ui_model_t *model)
 
     if (model->rf.burst_running) {
         button(strip, burst_start_btn(), "停止连拍", LARGE, AMBER, BG);
-    } else if (model->settings.groups[AD200_PRO_II_GROUP - 1].mode == GROUP_MODE_MULTI) {
+    } else if (settings_multi_group(&model->settings)) {
         button(strip, burst_start_btn(), "Multi 已启用", MEDIUM, CARD, MUTED);
     } else {
         button(strip, burst_start_btn(), "开始连拍", LARGE,
@@ -623,6 +649,9 @@ void ui_render_strip(const ui_model_t *model, int top, uint16_t *pixels)
     case PAGE_ID:
         id_page(&strip, model);
         break;
+    case PAGE_RECEIVER:
+        receiver_page(&strip, model);
+        break;
     }
 }
 
@@ -673,7 +702,10 @@ ui_event_t ui_view_touch(const ui_model_t *model, int x, int y)
 
     case PAGE_GROUP: {
         const group_setting_t *group = &model->settings.groups[model->group];
-        const bool multi_available = model->group + 1 == AD200_PRO_II_GROUP;
+        const bool multi_available = model->settings.receivers[model->group] == RECEIVER_AD200_PRO_II;
+        if (contains(receiver_btn, x, y)) {
+            return (ui_event_t){ACT_RECEIVER_OPEN, 0};
+        }
         if (contains(mode_box(0, multi_available), x, y)) {
             return (ui_event_t){ACT_MODE_M, 0};
         }
@@ -693,13 +725,19 @@ ui_event_t ui_view_touch(const ui_model_t *model, int x, int y)
             }
             break;
         }
-        for (int index = 0; index < level_count(model->group + 1); ++index) {
+        for (int index = 0; index < level_count(model); ++index) {
             if (contains(level_cell(index), x, y)) {
                 return (ui_event_t){ACT_LEVEL_SELECT, index};
             }
         }
         break;
     }
+
+    case PAGE_RECEIVER:
+        for (int index = 0; index < RECEIVER_COUNT; ++index) {
+            if (contains(receiver_row(index), x, y)) return (ui_event_t){ACT_RECEIVER_SET, index};
+        }
+        break;
 
     case PAGE_MULTI:
         for (int row = 0; row < 3; ++row) {

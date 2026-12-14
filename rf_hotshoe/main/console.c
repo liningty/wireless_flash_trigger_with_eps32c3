@@ -53,11 +53,14 @@ static void status(void)
            (unsigned)snapshot.values.boot_apply_power);
     for (unsigned index = 0; index < GROUP_COUNT; ++index) {
         const group_setting_t *g = &snapshot.values.groups[index];
-        printf("GROUP %c %s %s\n", (char)('A' + index), settings_mode_label(g->mode),
-               settings_power_label(g->mode == GROUP_MODE_MULTI ? snapshot.values.multi.level : g->level));
+        printf("GROUP %c %s %s model=%s\n", (char)('A' + index), settings_mode_label(g->mode),
+               settings_power_label(g->mode == GROUP_MODE_MULTI ? snapshot.values.multi.level : g->level),
+               settings_receiver_name(snapshot.values.receivers[index]));
     }
     const multi_setting_t multi = snapshot.values.multi;
-    printf("MULTI B power=%s count=%u hz=%u\n", settings_power_label(multi.level),
+    const uint8_t multi_group = settings_multi_group(&snapshot.values);
+    printf("MULTI %c power=%s count=%u hz=%u\n", multi_group ? 'A' + multi_group - 1 : '-',
+           settings_power_label(multi.level),
            (unsigned)multi.count, (unsigned)multi.hz);
     printf("TESTGROUP %c (* = all)\n", snapshot.values.test_group ?
            'A' + snapshot.values.test_group - 1 : '*');
@@ -110,6 +113,20 @@ static bool parse_multi(const char *text, multi_setting_t *multi)
     return true;
 }
 
+static int parse_receiver(const char *text)
+{
+    static const char *const names[RECEIVER_COUNT] = {
+        [RECEIVER_GENERIC] = "GENERIC",
+        [RECEIVER_V860_II] = "V860II",
+        [RECEIVER_AD200_PRO] = "AD200PRO",
+        [RECEIVER_AD200_PRO_II] = "AD200PROII",
+    };
+    for (int receiver = 0; receiver < RECEIVER_COUNT; ++receiver) {
+        if (strcmp(text, names[receiver]) == 0) return receiver;
+    }
+    return -1;
+}
+
 static void handle(char *line)
 {
     if (strcmp(line, "FIRE") == 0 || strcmp(line, "T") == 0) {
@@ -153,8 +170,9 @@ static void handle(char *line)
     }
     if (strcmp(line, "HELP") == 0 || strcmp(line, "?") == 0) {
         puts("FIRE [ALL|A-F] | TESTGROUP ALL|A-F | SYNC | STATUS | HS ON|OFF | CH n | ID 0-99 | "
-             "GAP n | SEQ FAST|FULL | POWER A-F 1/128 | MODE A-F M|TTL|OFF | MODE B MULTI | "
-             "MULTI B 1/128 3 5 | BEEP 1-6|LONG | BURST n ms | STOP");
+             "GAP n | SEQ FAST|FULL | POWER A-F 1/128 | MODE A-F M|TTL|OFF|MULTI | "
+             "MODEL A-F GENERIC|V860II|AD200PRO|AD200PROII | MULTI A-F 1/128 3 5 | "
+             "BEEP 1-6|LONG | BURST n ms | STOP");
         return;
     }
     const settings_snapshot_t snapshot = settings_get();
@@ -169,15 +187,38 @@ static void handle(char *line)
         }
         return;
     }
-    if (strncmp(line, "MULTI ", 6) == 0) {
-        if (strncmp(line + 6, "B ", 2) || !parse_multi(line + 8, &next.multi)) {
-            puts("use MULTI B 1/128 3 5; power/count/Hz must fit AD200 Pro II limits");
+    if (strncmp(line, "MODEL ", 6) == 0) {
+        const int group = line[6] - 'A' + 1;
+        const int receiver = group >= 1 && group <= GROUP_COUNT && line[7] == ' '
+                             ? parse_receiver(line + 8) : -1;
+        if (receiver < 0) {
+            puts("use MODEL A-F GENERIC|V860II|AD200PRO|AD200PROII");
             return;
         }
-        next.groups[AD200_PRO_II_GROUP - 1].mode = GROUP_MODE_MULTI;
+        settings_set_receiver(&next, (uint8_t)group, receiver);
         if (save_current(&next, &snapshot)) {
-            rf_link_apply_group(AD200_PRO_II_GROUP);
-            printf("group B Multi %s count=%u hz=%u queued\n", settings_power_label(next.multi.level),
+            rf_link_apply_group((uint8_t)group);
+            printf("group %c model=%s minimum=%s mode=%s queued\n", line[6],
+                   settings_receiver_name(receiver),
+                   settings_power_label(settings_power_limit(&next, (uint8_t)group)),
+                   settings_mode_label(next.groups[group - 1].mode));
+        }
+        return;
+    }
+    if (strncmp(line, "MULTI ", 6) == 0) {
+        const int group = line[6] - 'A' + 1;
+        if (group < 1 || group > GROUP_COUNT || line[7] != ' ' || !parse_multi(line + 8, &next.multi)) {
+            puts("use MULTI A-F 1/128 3 5");
+            return;
+        }
+        if (!settings_can_multi(&next, (uint8_t)group)) {
+            puts("Multi requires an AD200PROII group and only one active Multi group");
+            return;
+        }
+        next.groups[group - 1].mode = GROUP_MODE_MULTI;
+        if (save_current(&next, &snapshot)) {
+            rf_link_apply_group((uint8_t)group);
+            printf("group %c Multi %s count=%u hz=%u queued\n", line[6], settings_power_label(next.multi.level),
                    (unsigned)next.multi.count, (unsigned)next.multi.hz);
         }
         return;
@@ -253,14 +294,15 @@ static void handle(char *line)
             return;
         }
         const uint8_t group = (uint8_t)(line[6] - 'A' + 1);
-        if (attenuation > settings_power_limit(group)) {
-            printf("group %c tops out at %s in this build\n", line[6],
-                   settings_power_label(settings_power_limit(group)));
+        const uint8_t limit = settings_power_limit(&next, group);
+        if (attenuation > limit) {
+            printf("group %c minimum output is %s for %s\n", line[6],
+                   settings_power_label(limit), settings_receiver_name(next.receivers[group - 1]));
             return;
         }
         if (next.groups[group - 1].mode == GROUP_MODE_MULTI) {
             if (next.multi.count > settings_multi_max_count(attenuation, next.multi.hz)) {
-                puts("use MULTI B with a supported power/count/Hz combination");
+                puts("use MULTI A-F with a supported power/count/Hz combination");
                 return;
             }
             next.multi.level = attenuation;
@@ -277,7 +319,7 @@ static void handle(char *line)
     }
     if (strncmp(line, "MODE ", 5) == 0) {
         if (strlen(line) < 8 || line[5] < 'A' || line[5] > 'F' || line[6] != ' ') {
-            puts("use MODE A-F M|TTL|OFF or MODE B MULTI");
+            puts("use MODE A-F M|TTL|OFF|MULTI");
             return;
         }
         const uint8_t group = (uint8_t)(line[5] - 'A' + 1);
@@ -288,10 +330,14 @@ static void handle(char *line)
             mode = GROUP_MODE_TTL;
         } else if (strcmp(line + 7, "OFF") == 0) {
             mode = GROUP_MODE_OFF;
-        } else if (strcmp(line + 7, "MULTI") == 0 && group == AD200_PRO_II_GROUP) {
+        } else if (strcmp(line + 7, "MULTI") == 0) {
+            if (!settings_can_multi(&next, group)) {
+                puts("Multi requires an AD200PROII group and only one active Multi group");
+                return;
+            }
             mode = GROUP_MODE_MULTI;
         } else {
-            puts("use MODE A-F M|TTL|OFF or MODE B MULTI");
+            puts("use MODE A-F M|TTL|OFF|MULTI");
             return;
         }
         if (mode == GROUP_MODE_TTL && group > 3) {
@@ -317,7 +363,7 @@ static void handle(char *line)
             puts("use BURST 1..9 200..5000");
             return;
         }
-        if (next.groups[AD200_PRO_II_GROUP - 1].mode == GROUP_MODE_MULTI) {
+        if (settings_multi_group(&next)) {
             puts("use FIRE for one Multi sequence");
             return;
         }

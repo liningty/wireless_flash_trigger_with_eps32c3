@@ -18,6 +18,7 @@ typedef enum {
     PAGE_MULTI,
     PAGE_TEST_SCOPE,
     PAGE_ID,
+    PAGE_RECEIVER,
 } ui_page_t;
 
 typedef struct {
@@ -74,6 +75,8 @@ typedef enum {
     ACT_ID_OFF,
     ACT_ID_BACKSPACE,
     ACT_ID_CONFIRM,
+    ACT_RECEIVER_OPEN,
+    ACT_RECEIVER_SET,
 } ui_action_t;
 
 typedef struct {

@@ -150,8 +150,9 @@ unsigned godox_group_properties(const settings_t *profile, uint8_t group,
 
     const bool ttl = setting->mode == GROUP_MODE_TTL && !standby;
     uint8_t level = setting->level;
-    if (level > settings_power_limit(group)) {
-        level = settings_power_limit(group);
+    const uint8_t limit = settings_power_limit(profile, group);
+    if (level > limit) {
+        level = limit;
     }
     const uint8_t value = (standby || setting->mode == GROUP_MODE_OFF) ? 0xff : level;
     out[0] = (godox_property_t){group, 0xb1, ttl ? 0 : 1};

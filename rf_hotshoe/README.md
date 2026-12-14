@@ -2,9 +2,9 @@
 
 把相机热靴的同步触点接到开发板，由 ESP32-C3 直接发神牛 X 系列 2.4 GHz 射频，控制 **A–F 六组**，每组可设：
 
-- **手动**：1/1 … 1/512
+- **手动**：各组按所选灯型提供 1/1 至该灯型的最低功率
 - **TTL**：灯体显示 TTL + 固定曝光档位（无相机测光，见下文）
-- **Multi**：B 组 AD200 Pro II 可设置频闪功率、次数和频率
+- **Multi**：设为 AD200 Pro II 的组可设置频闪功率、次数和频率
 - **关闭**：该组待机，不参与触发
 
 当前两只灯的建议分配：**A 组 V860 II，B 组 AD200 Pro II，CH14**。无线 ID 默认 **OFF**，可设 **01–99**；C–F 默认为关闭，可随时启用。
@@ -12,6 +12,21 @@
 屏幕是板载 2.0 寸 240×320 触摸屏。相机快门 → 光耦 → GPIO18 → 射频触发。触发帧常驻射频 SRAM，实测热靴边沿到触发帧起点约 0.2–0.4 ms；兼容模式（准备/触发/释放）约 10 ms。
 
 > 这是实验性项目，不是经过认证的无线发射机。仅在本地法规允许的条件下使用。
+
+## 安卓 App
+
+[`../android_app/`](../android_app/README.md) 是小巧的原生 Android 应用，两个用途：
+
+- **无线试闪**：连接 [`../ble_bridge`](../ble_bridge/README.md) 的 `Yinshanqi BLE` 桥，BLE 发 `FIRE`；S3 拉低 GPIO40，C3 按当前组/功率出光。
+- **手机相机联动**：App 自带 Camera2 后置相机，固定 1/5 s 曝光；曝光开始后约 40 ms 发 `FIRE`，照片存入相册。首次使用先试闪一次完成 BLE 配对/验证。
+
+预编译包：[`../android_app/out/Yinshanqi.apk`](../android_app/out/Yinshanqi.apk) · [App 说明](../android_app/README.md)
+
+> BLE 桥只接受 `FIRE`，分组/功率/ID 在 C3 屏幕设置；C3 跑 SDR 时不能同时跑 BLE，所以手机无线链路用独立的 S3 桥。
+
+## 三种硬件形态
+
+[X5 屏幕 / 独立尼康热靴 / 手机相机联动](docs/three-product-forms.md)。核心结论：C3 独立形态已有固件；手机 App 走 S3 BLE 桥；要真 Nikon TTL/HSS 就让 X5 做热靴/射频，C3 做屏幕，而不是让 C3 去读 iTTL。
 
 ## 和上一版的关系
 
@@ -82,17 +97,19 @@ idf.py -p /dev/cu.wchusbserial57930077641 -b 460800 flash
 1. 灯体设 **CH14**、**ID OFF**；按灯的实际分配设 A–F 组（V860 II 设 A，AD200 Pro II 设 B）。
 2. 开发板上电，屏幕先显示启动页，约 1 秒后显示首页。
 3. 首页六格显示 A–F 的模式和档位，右上角保留设置和频道入口。
-4. 点组卡片打开详情，也可以从卡片横滑打开相邻组。组内继续左右滑动可切换 A–F，单击档位才会保存并下发功率。
+4. 点组卡片打开详情，也可以从卡片横滑打开相邻组。点顶部灯型标签选择本组灯型。组内左右滑动可切换 A–F，点档位会保存并下发功率。
 5. 在首页左下角选择试闪范围，再点“试闪”。可选全部已启用组或一个组。组选择只影响屏幕试闪，热靴快门和连拍仍按各自设置工作。
 6. 接上热靴光耦，按相机快门，状态变“已引闪”，计数加一。
 
-### Multi 和下电保存
+### 灯型、Multi 和下电保存
 
-B 组详情点 **Multi**，设置功率、次数和频率，再点“保存并启用”。功率为整档 `1/4 … 1/512`，频率为 `1 … 99 Hz`，最大次数随功率和频率组合而变。屏幕上显示当前组合的次数上限。一条试闪命令由灯具执行一轮频闪。启用 Multi 时，控制器的“连拍”入口暂不能启动。 [AD200 Pro II 说明书](https://www.godox.com/static/upload/file/20240928/1727492626664516.pdf#page=45) · [Multi 空口捕获](https://marsik.codeberg.page/godox-olympus-protocol-article/)
+灯型跟随组设置。V860 II 最低 1/128，AD200 Pro 最低 1/256，AD200 Pro II 和通用灯型最低 1/512。A 组默认为 V860 II，B 组默认为 AD200 Pro II。换灯型时，如果原功率低于新灯型范围，或者原来的 Multi 失去支持，该组会进入关闭状态。 [V860 II 手册](https://godox.com.cn/static/upload/file/20230301/1677633851630776.pdf) · [AD200 Pro 手册](https://www.godox.com/static/upload/file/20241203/1733194849281630.pdf#page=18) · [AD200 Pro II 规格](https://www.godox.com/product-b/Flash/AD200ProII.html)
 
-频道、A–F 模式与档位、热靴、亮度、连拍设置、Multi 参数和上次屏幕试闪范围都保存到开发板 Flash 的 NVS。升级会读取旧版配置，保存时使用新格式，旧记录留作回退。设置里的“开机下发”开启后，控制器会在下次启动向灯具重发组配置。串口 `STATUS` 的 `persistent=1` 表示当前可保存至 Flash。
+在设为 AD200 Pro II 的任一组点 **Multi**，设置功率、次数和频率，再点“保存并启用”。功率为整档 `1/4 … 1/512`，频率为 `1 … 99 Hz`。屏幕显示当前功率和频率组合的次数上限。次数与频率通过广播下发，因此固件同时启用一组 Multi。切换 Multi 分组前，先把原组设为手动、TTL 或关闭。启用 Multi 时，控制器的“连拍”入口暂不能启动。 [AD200 Pro II 说明书](https://www.godox.com/static/upload/file/20240928/1727492626664516.pdf#page=45) · [Multi 空口捕获](https://marsik.codeberg.page/godox-olympus-protocol-article/)
 
-Godox X 的触发帧是广播。单组试闪会先向其余 A–F 组发送待机设置，随后发送触发帧并恢复其他组。普通试闪使用 `D5 09`。试闪范围包含启用 Multi 的 B 组时，控制器使用 `D5 19`，等到预计的最后一闪后才发 `D5 21` 释放。临时待机设置不会写入 NVS。 [Godox X 空口协议](https://github.com/mildsunrise/godox-flash-radio)
+频道、无线 ID、各组灯型、模式和档位、热靴、亮度、连拍设置、Multi 参数及上次试闪范围都保存到开发板 Flash 的 NVS。升级会读取旧版配置，首次修改时写入新版配置记录。设置里的“开机下发”开启后，控制器会在下次启动向灯具重发组配置。串口 `STATUS` 的 `persistent=1` 表示当前可保存至 Flash。
+
+Godox X 的触发帧是广播。单组试闪会先向其余 A–F 组发送待机设置，随后发送触发帧并恢复其他组。普通试闪使用 `D5 09`。试闪范围包含 Multi 组时，控制器使用 `D5 19`，等到预计的最后一闪后才发 `D5 21` 释放。 [Godox X 空口协议](https://github.com/mildsunrise/godox-flash-radio)
 
 界面说明和全部页面截图见 **[UI 重新规划](docs/ui-design.md)**。
 
@@ -177,9 +194,11 @@ TESTGROUP B         保存屏幕试闪范围为 B 组；TESTGROUP ALL 恢复全�
 SYNC                模拟一次热靴下降沿
 POWER A 1/128       设置 A 组档位；若该组关闭则同时切到手动
 POWER F 1/512       设置 F 组档位（F 需灯体支持）
+MODEL A V860II      为 A 组指定灯型
+MODEL C AD200PRO    为 C 组指定灯型，可选 GENERIC、V860II、AD200PRO、AD200PROII
 MODE B TTL          把 B 组设为 TTL（仅 A-C 允许）
-MODE B MULTI        B 组使用保存的频闪参数
-MULTI B 1/128 3 5   B 组启用 1/128、3 次、5 Hz 的频闪
+MODE B MULTI        为设为 AD200PROII 的 B 组启用已保存的频闪参数
+MULTI B 1/128 3 5   B 组启用 1/128、3 次、5 Hz 的频闪，支持 A-F
 MODE C OFF          关闭 C 组（发 0xB1=1 + 0xBC=0xFF）
 CH 14               切换频道并重新调谐
 ID 1                无线 ID 设为 01；ID 0 恢复 OFF

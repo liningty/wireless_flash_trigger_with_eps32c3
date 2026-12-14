@@ -11,17 +11,20 @@ static unsigned char legacy[22] = {
     14, 1, 1, 5, 1, 4, 0xf4, 1, 0, 0xff,
 };
 static unsigned char stored[sizeof(settings_t)];
+static unsigned char previous[28];
+static size_t previous_size;
 static bool has_profile;
 static bool fail_commit;
 
 esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *out, size_t *size)
 {
     (void)handle;
+    const bool v3 = strcmp(key, "profile_v3") == 0;
     const bool v2 = strcmp(key, "profile_v2") == 0;
-    if (v2 && !has_profile) return ESP_FAIL;
-    const size_t length = v2 ? sizeof(stored) : sizeof(legacy);
-    if (*size < length) return ESP_FAIL;
-    memcpy(out, v2 ? stored : legacy, length);
+    if (v3 && !has_profile) return ESP_FAIL;
+    const size_t length = v3 ? sizeof(stored) : v2 ? previous_size : sizeof(legacy);
+    if (!length || *size < length) return ESP_FAIL;
+    memcpy(out, v3 ? stored : v2 ? previous : legacy, length);
     *size = length;
     return ESP_OK;
 }
@@ -29,7 +32,7 @@ esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *out, size_t *
 esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *value, size_t length)
 {
     (void)handle;
-    assert(strcmp(key, "profile_v2") == 0 && length == sizeof(stored));
+    assert(strcmp(key, "profile_v3") == 0 && length == sizeof(stored));
     if (!fail_commit) {
         memcpy(stored, value, length);
         has_profile = true;
@@ -52,6 +55,25 @@ static void check_profile(void)
     assert(before.values.sync_gap_ms == 5 && before.values.burst_count == 4);
     assert(before.values.multi.count == 3 && before.values.test_group == 0);
     assert(before.values.radio_id == 0);
+    assert(before.values.receivers[0] == RECEIVER_V860_II);
+    assert(before.values.receivers[1] == RECEIVER_AD200_PRO_II);
+
+    memcpy(previous, legacy, sizeof(legacy));
+    previous[2] = GROUP_MODE_MULTI;
+    previous[22] = 70;
+    previous[23] = 3;
+    previous[24] = 5;
+    previous[25] = 2;
+    previous[26] = 12;
+    previous_size = 26;
+    assert(settings_init() == ESP_OK);
+    before = settings_get();
+    assert(settings_multi_group(&before.values) == 2 && before.values.radio_id == 0);
+    previous_size = sizeof(previous);
+    assert(settings_init() == ESP_OK);
+    before = settings_get();
+    assert(settings_multi_group(&before.values) == 2 && before.values.radio_id == 12);
+    assert(before.values.test_group == 2 && before.values.receivers[1] == RECEIVER_AD200_PRO_II);
 
     settings_t next = before.values;
     next.groups[1].mode = GROUP_MODE_MULTI;
@@ -126,6 +148,36 @@ static void check_short_frame(void)
     assert(tail == 1);
 }
 
+static void check_receivers(void)
+{
+    const settings_snapshot_t original = settings_get();
+    settings_t profile = original.values;
+    assert(settings_set_receiver(&profile, 5, RECEIVER_AD200_PRO));
+    assert(settings_set_receiver(&profile, 6, RECEIVER_AD200_PRO_II));
+    assert(settings_power_limit(&profile, 5) == 80);
+    assert(!settings_can_multi(&profile, 5) && !settings_can_multi(&profile, 6));
+
+    profile.groups[5].mode = GROUP_MODE_MULTI;
+    assert(settings_save(&profile, original.revision) == ESP_ERR_INVALID_ARG);
+    profile.groups[1].mode = GROUP_MODE_M;
+    assert(settings_multi_group(&profile) == 6 && settings_can_multi(&profile, 6));
+    godox_property_t frames[GODOX_GROUP_PROPERTY_MAX];
+    assert(godox_group_properties(&profile, 6, false, frames) == 4);
+    check_frame(frames[0], 0x0f, 0xb1, 2);
+    check_frame(frames[1], 0x0f, 0xbd, 80);
+
+    profile.groups[4] = (group_setting_t){GROUP_MODE_M, 80};
+    assert(settings_set_receiver(&profile, 5, RECEIVER_V860_II));
+    assert(profile.groups[4].mode == GROUP_MODE_OFF && profile.groups[4].level == 70);
+    assert(godox_group_properties(&profile, 5, false, frames) == 2);
+    check_frame(frames[1], 0x0e, 0xbc, 0xff);
+    assert(settings_save(&profile, original.revision) == ESP_OK);
+    assert(settings_init() == ESP_OK);
+    const settings_snapshot_t revived = settings_get();
+    assert(revived.values.receivers[5] == RECEIVER_AD200_PRO_II && settings_multi_group(&revived.values) == 6);
+    assert(revived.values.receivers[4] == RECEIVER_V860_II && revived.values.groups[4].mode == GROUP_MODE_OFF);
+}
+
 static void check_radio(void)
 {
     const settings_t profile = settings_get().values;
@@ -157,7 +209,11 @@ static void check_ui(void)
     assert(ui_view_touch(&model, 145, 150).action == ACT_NONE);
     model.page = PAGE_GROUP;
     model.group = 1;
+    assert(ui_view_touch(&model, 123, 21).action == ACT_RECEIVER_OPEN);
     assert(ui_view_touch(&model, 200, 70).action == ACT_MULTI_OPEN);
+    model.page = PAGE_RECEIVER;
+    const ui_event_t receiver = ui_view_touch(&model, 119, 236);
+    assert(receiver.action == ACT_RECEIVER_SET && receiver.arg == RECEIVER_AD200_PRO_II);
     model.page = PAGE_MULTI;
     const ui_event_t hz = ui_view_touch(&model, 208, 180);
     assert(hz.action == ACT_MULTI_STEP && hz.arg == 3);
@@ -181,5 +237,6 @@ int main(void)
     check_radio();
     check_short_frame();
     check_ui();
-    puts("v1 migration, persistence, Multi frames and touchscreen controls passed");
+    check_receivers();
+    puts("v1/v2 migration, receiver profiles, Multi frames and touchscreen controls passed");
 }

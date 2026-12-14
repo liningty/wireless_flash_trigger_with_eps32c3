@@ -230,7 +230,24 @@ static void dispatch(ui_event_t event)
             back_page = PAGE_HOME;
         }
         break;
+    case ACT_RECEIVER_OPEN:
+        back_page = PAGE_GROUP;
+        model.page = PAGE_RECEIVER;
+        break;
+    case ACT_RECEIVER_SET: {
+        const uint8_t group = model.group + 1;
+        if (settings_set_receiver(&next, group, event.arg) && save(&next, &snapshot)) {
+            apply_group(group);
+            model.page = PAGE_GROUP;
+            back_page = PAGE_HOME;
+        }
+        break;
+    }
     case ACT_MULTI_OPEN:
+        if (!settings_can_multi(&next, model.group + 1)) {
+            notice("仅一组可启用 Multi");
+            break;
+        }
         model.multi_edit = next.multi;
         back_page = PAGE_GROUP;
         model.page = PAGE_MULTI;
@@ -238,15 +255,21 @@ static void dispatch(ui_event_t event)
     case ACT_MULTI_STEP:
         edit_multi(event.arg);
         break;
-    case ACT_MULTI_SAVE:
+    case ACT_MULTI_SAVE: {
+        const uint8_t group = model.group + 1;
+        if (!settings_can_multi(&next, group)) {
+            notice("请核对灯型与组别");
+            break;
+        }
         next.multi = model.multi_edit;
-        next.groups[AD200_PRO_II_GROUP - 1].mode = GROUP_MODE_MULTI;
+        next.groups[group - 1].mode = GROUP_MODE_MULTI;
         if (save(&next, &snapshot)) {
-            apply_group(AD200_PRO_II_GROUP);
+            apply_group(group);
             model.page = PAGE_GROUP;
             back_page = PAGE_HOME;
         }
         break;
+    }
     case ACT_BURST_OPEN:
         back_page = PAGE_HOME;
         model.burst_count = next.burst_count;
@@ -254,7 +277,7 @@ static void dispatch(ui_event_t event)
         model.page = PAGE_BURST;
         break;
     case ACT_BURST_START:
-        if (next.groups[AD200_PRO_II_GROUP - 1].mode == GROUP_MODE_MULTI) {
+        if (settings_multi_group(&next)) {
             notice("Multi 已启用");
             break;
         }
@@ -336,7 +359,7 @@ static void dispatch(ui_event_t event)
     case ACT_LEVEL_SELECT: {
         static const uint8_t list[] = {0, 10, 20, 30, 40, 50, 60, 70, 80, 90};
         const uint8_t group = model.group + 1;
-        if (event.arg >= 0 && event.arg < settings_power_limit(group) / 10 + 1) {
+        if (event.arg >= 0 && event.arg < settings_power_limit(&next, group) / 10 + 1) {
             next.groups[group - 1].level = list[event.arg];
             if (save(&next, &snapshot)) {
                 apply_group(group);

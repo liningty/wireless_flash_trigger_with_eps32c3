@@ -9,8 +9,10 @@ CH14、ID OFF 的 `0xBC` 调光和波形试验见 [直发实验](rf_ch14_lab/REA
 - **屏幕开机即亮**：先初始化 ST7789 和背光，再初始化射频；修复上一版 `rf_ch14_lab` 刷完后屏幕默认不亮的问题。
 - **直接发神牛射频**：ESP32-C3 的私有 PHY 在 CH14 发射，支持 A–F 六组；每组可设手动、TTL（仅 A–C）、关闭。当前 A=V860 II、B=AD200 Pro II，ID OFF；不再需要 X2T。
 - **尼康热靴同步**：热靴中央触点经 PC817 光耦接 GPIO18；触发帧常驻射频 SRAM，相机快门到射频触发约 0.2–0.4 ms。
-- **单屏触摸 UI**：A–F 滑动分组、B 组 Multi、单组与全部试闪、连拍、频道、热靴开关和亮度。控制配置保存在开发板 Flash。 [操作说明](rf_hotshoe/README.md) · [UI 规划与截图](rf_hotshoe/docs/ui-design.md)
+- **单屏触摸 UI**：A–F 滑动分组、分组灯型、AD200 Pro II Multi、单组与全部试闪、连拍、频道、热靴开关和亮度。控制配置保存在开发板 Flash。 [操作说明](rf_hotshoe/README.md) · [UI 规划与截图](rf_hotshoe/docs/ui-design.md)
 - **热靴接线与安全事项**：[尼康热靴接线](rf_hotshoe/docs/wiring-nikon-hotshoe.md)。
+- **安卓 App**：[`android_app`](android_app/README.md) —— BLE 无线试闪 + 自带 Camera2 相机的手机快门联动。
+- **三种硬件形态**：[X5 屏幕 / 独立尼康热靴 / 手机相机联动](rf_hotshoe/docs/three-product-forms.md)。
 
 ```sh
 cd rf_hotshoe
@@ -19,6 +21,10 @@ idf.py -p /dev/cu.wchusbserial57930077641 -b 460800 partition-table-flash app-fl
 ```
 
 下面保留旧版 X2T 干接点 + Wi-Fi 网页面板的说明，供对照和回退。
+
+## ESP32-S3 蓝牙试闪
+
+ESP32-S3 接收手机或电脑的 BLE 命令，通过 GPIO40 向 ESP32-C3 的 GPIO18 送出低电平同步脉冲。两块板共地，C3 根据当前分组配置用神牛 X 射频引闪。 [接线、烧录与操作](ble_bridge/README.md) · [X5 固件与接入方案](docs/godox-x5.md)
 
 ## 旧版：X2T 干接点 + Wi-Fi 网页面板
 
@@ -84,3 +90,7 @@ idf.py -p /dev/cu.wchusbserial57930077641 flash monitor
 提示音由同一个试闪状态机触发，网页和触摸屏操作都有效。锁定取消、回电期间被拒绝的试闪请求保持静音。模拟模式也会为已接受的模拟试闪播放提示音。固件在启动时只读检查 GPIO11 的 eFuse 配置；此配置未启用时，扬声器功能会跳过初始化，引闪界面仍可使用。
 
 板载字体位图已随工程提供。改动中文文案时，用 `python tools/generate_board_font.py /path/to/NotoSansSC-Medium.otf` 重新生成，生成工具依赖 Pillow 和 fontTools。可直接编译已生成的位图。字体许可见 [SIL OFL](docs/OFL-board-font.txt)，ES8311 驱动使用 [Apache-2.0 许可](components/es8311/LICENSE)。
+
+## 致谢
+
+感谢 Godox Firmware Lab 提供神牛机型兼容性、固件容器和 X5 子镜像布局的研究资料。 [Godox Firmware Lab](https://github.com/shengmojiaogexing/godox-firmware-lab)

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>无线试闪</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #10191d; color: #eef8f4; }
+  body { margin: 0; padding: 8vh 20px; }
+  main { max-width: 420px; margin: auto; padding: 28px; background: #1b2a2e; border-radius: 16px; }
+  h1 { margin: 0 0 22px; font-size: 2rem; }
+  button { width: 100%; padding: 14px; margin: 0 0 12px; border: 0; border-radius: 8px;
+           background: #34464b; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+  button:focus-visible { outline: 3px solid #c6f7e1; outline-offset: 3px; }
+  #fire { min-height: 74px; background: #9aebcb; color: #14221e; font-size: 1.35rem; }
+  button:disabled { opacity: .45; cursor: default; }
+  p { min-height: 3em; margin: 10px 0 0; color: #d1e0df; }
+</style>
+<main>
+  <h1>无线试闪</h1>
+  <button id="connect" type="button">连接蓝牙</button>
+  <button id="fire" type="button" disabled>试闪</button>
+  <p id="status" role="status">等待连接</p>
+</main>
+<script type="module">
+  const service = '0f0839b4-6c9a-41c8-a880-5999f22c71d0';
+  const control = '0f0839b4-6c9a-41c8-a880-5999f22c71d1';
+  const connect = document.querySelector('#connect');
+  const fire = document.querySelector('#fire');
+  const status = document.querySelector('#status');
+  let device;
+  let characteristic;
+
+  function disconnected() {
+    characteristic = undefined;
+    connect.textContent = '连接蓝牙';
+    fire.disabled = true;
+    status.textContent = '蓝牙已断开';
+  }
+
+  connect.addEventListener('click', async () => {
+    if (device?.gatt.connected) {
+      device.gatt.disconnect();
+      return;
+    }
+    connect.disabled = true;
+    let selected;
+    try {
+      selected = await navigator.bluetooth.requestDevice({ filters: [{ services: [service] }] });
+      device?.removeEventListener('gattserverdisconnected', disconnected);
+      device = selected;
+      device.addEventListener('gattserverdisconnected', disconnected);
+      const server = await device.gatt.connect();
+      const triggerService = await server.getPrimaryService(service);
+      const trigger = await triggerService.getCharacteristic(control);
+      const line = new TextDecoder().decode(await trigger.readValue());
+      if (!server.connected) throw new Error('蓝牙已断开');
+      characteristic = trigger;
+      connect.textContent = '断开蓝牙';
+      fire.disabled = false;
+      status.textContent = line === 'READY' ? '蓝牙已连接' : '蓝牙已连接，同步线处于低电平';
+    } catch (error) {
+      if (selected?.gatt.connected) selected.gatt.disconnect();
+      status.textContent = error.name === 'NotFoundError' ? '未选择设备' : '蓝牙连接失败';
+    } finally {
+      connect.disabled = false;
+    }
+  });
+
+  fire.addEventListener('click', async () => {
+    const trigger = characteristic;
+    if (!trigger) return;
+    fire.disabled = true;
+    status.textContent = '正在发送';
+    try {
+      await trigger.writeValueWithResponse(new TextEncoder().encode('FIRE'));
+      if (characteristic === trigger) status.textContent = 'S3 已发送同步脉冲';
+    } catch (error) {
+      if (characteristic === trigger) status.textContent = '未触发。检查蓝牙配对和同步线。';
+    } finally {
+      setTimeout(() => {
+        if (characteristic === trigger) fire.disabled = false;
+      }, 300);
+    }
+  });
+
+  if (!navigator.bluetooth) {
+    connect.disabled = true;
+    status.textContent = '请用支持 Web Bluetooth 的 Chrome 从 localhost 打开此页面。';
+  }
+</script>
+</html>

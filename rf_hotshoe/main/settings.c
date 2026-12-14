@@ -1,5 +1,6 @@
 #include "settings.h"
 
+#include <stddef.h>
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
@@ -8,11 +9,28 @@
 #include "nvs_flash.h"
 
 static const char partition[] = "hotshoe";
-static const char key[] = "profile_v2";
+static const char key[] = "profile_v3";
+static const char previous_key[] = "profile_v2";
 static const char legacy_key[] = "profile";
 static SemaphoreHandle_t lock;
 static nvs_handle_t storage;
 static settings_snapshot_t current;
+
+enum { PROFILE_V1_SIZE = 22, PROFILE_V2_MULTI_SIZE = 26, PROFILE_V2_ID_SIZE = 28 };
+_Static_assert(offsetof(settings_t, multi) == PROFILE_V1_SIZE, "v1 layout");
+_Static_assert(offsetof(settings_t, radio_id) == PROFILE_V2_MULTI_SIZE, "v2 Multi layout");
+_Static_assert(offsetof(settings_t, receivers) == PROFILE_V2_ID_SIZE, "v2 ID layout");
+_Static_assert(sizeof(settings_t) == 34, "v3 layout");
+
+static const struct {
+    const char *name;
+    uint8_t power_limit;
+} receiver_models[RECEIVER_COUNT] = {
+    [RECEIVER_GENERIC] = {"Generic", 90},
+    [RECEIVER_V860_II] = {"V860 II", 70},
+    [RECEIVER_AD200_PRO] = {"AD200 Pro", 80},
+    [RECEIVER_AD200_PRO_II] = {"AD200 Pro II", 90},
+};
 
 void settings_defaults(settings_t *out)
 {
@@ -37,6 +55,7 @@ void settings_defaults(settings_t *out)
         .multi = {.level = 70, .count = 3, .hz = 5},
         .test_group = 0,
         .radio_id = 0,
+        .receivers = {RECEIVER_V860_II, RECEIVER_AD200_PRO_II},
     };
 }
 
@@ -75,17 +94,20 @@ static bool valid(const settings_t *v)
         v->boot_apply_power > 1 || v->test_group > GROUP_COUNT) {
         return false;
     }
+    bool multi_active = false;
     for (unsigned index = 0; index < GROUP_COUNT; ++index) {
         const group_setting_t *group = &v->groups[index];
-        if (group->mode > GROUP_MODE_MULTI || group->level > POWER_LIMIT) {
+        if (v->receivers[index] >= RECEIVER_COUNT || group->mode > GROUP_MODE_MULTI ||
+            group->level > settings_power_limit(v, index + 1)) {
             return false;
         }
-        /* Godox TTL/M is limited to A-C; MULTI is only on the AD200 Pro II group. */
+        /* Fixed-exposure TTL uses A–C. Multi count and frequency are broadcast. */
         if (group->mode == GROUP_MODE_TTL && index > 2) {
             return false;
         }
-        if (group->mode == GROUP_MODE_MULTI && index != AD200_PRO_II_GROUP - 1) {
-            return false;
+        if (group->mode == GROUP_MODE_MULTI) {
+            if (multi_active || v->receivers[index] != RECEIVER_AD200_PRO_II) return false;
+            multi_active = true;
         }
     }
     if (v->multi.level < MULTI_POWER_MIN || v->multi.level > POWER_LIMIT ||
@@ -99,17 +121,28 @@ static bool valid(const settings_t *v)
     return true;
 }
 
-static bool load_blob(const char *name, settings_t *out)
+static bool load_blob(const char *name, size_t expected_length, size_t alternate_length,
+                      settings_t *out)
 {
     uint8_t raw[sizeof(settings_t)];
     size_t length = sizeof(raw);
     if (nvs_get_blob(storage, name, raw, &length) != ESP_OK ||
-        length > sizeof(settings_t)) {
+        length == 0 || (length != expected_length && length != alternate_length)) {
         return false;
     }
     settings_t candidate;
     settings_defaults(&candidate);
     memcpy(&candidate, raw, length);
+    candidate.legacy_padding = 0;
+    candidate.v2_padding = 0;
+    if (length < sizeof(settings_t)) {
+        for (unsigned index = 0; index < GROUP_COUNT; ++index) {
+            const uint8_t limit = settings_power_limit(&candidate, index + 1);
+            if (candidate.groups[index].level > limit && candidate.groups[index].level <= POWER_LIMIT) {
+                candidate.groups[index].level = limit;
+            }
+        }
+    }
     if (!valid(&candidate)) {
         return false;
     }
@@ -141,7 +174,9 @@ esp_err_t settings_init(void)
     current.persistent = true;
 
     settings_t loaded;
-    if (load_blob(key, &loaded) || load_blob(legacy_key, &loaded)) {
+    if (load_blob(key, sizeof(settings_t), 0, &loaded) ||
+        load_blob(previous_key, PROFILE_V2_ID_SIZE, PROFILE_V2_MULTI_SIZE, &loaded) ||
+        load_blob(legacy_key, PROFILE_V1_SIZE, 0, &loaded)) {
         current.values = loaded;
         ++current.revision;
     }
@@ -187,12 +222,54 @@ esp_err_t settings_save(const settings_t *next, uint32_t expected_revision)
     return err;
 }
 
-uint8_t settings_power_limit(uint8_t group)
+const char *settings_receiver_name(receiver_model_t receiver)
 {
-    if (group == 1) {
-        return 70; /* V860 II stops at 1/128 */
+    return (unsigned)receiver < RECEIVER_COUNT ? receiver_models[receiver].name : "";
+}
+
+bool settings_set_receiver(settings_t *profile, uint8_t group, receiver_model_t receiver)
+{
+    if (!group || group > GROUP_COUNT || (unsigned)receiver >= RECEIVER_COUNT) return false;
+    const unsigned index = group - 1;
+    profile->receivers[index] = receiver;
+    group_setting_t *setting = &profile->groups[index];
+    const uint8_t limit = settings_power_limit(profile, group);
+    if (setting->level > limit) {
+        setting->level = limit;
+        setting->mode = GROUP_MODE_OFF;
     }
-    return POWER_LIMIT; /* AD200 Pro II and most X3-era heads reach 1/512 */
+    if (setting->mode == GROUP_MODE_MULTI && receiver != RECEIVER_AD200_PRO_II) {
+        setting->mode = GROUP_MODE_OFF;
+    }
+    return true;
+}
+
+uint8_t settings_power_limit(const settings_t *profile, uint8_t group)
+{
+    if (!group || group > GROUP_COUNT) return POWER_LIMIT;
+    return settings_receiver_power_limit(profile->receivers[group - 1]);
+}
+
+uint8_t settings_receiver_power_limit(receiver_model_t receiver)
+{
+    return (unsigned)receiver < RECEIVER_COUNT ? receiver_models[receiver].power_limit : POWER_LIMIT;
+}
+
+uint8_t settings_multi_group(const settings_t *profile)
+{
+    for (uint8_t group = 1; group <= GROUP_COUNT; ++group) {
+        if (profile->groups[group - 1].mode == GROUP_MODE_MULTI) return group;
+    }
+    return 0;
+}
+
+bool settings_can_multi(const settings_t *profile, uint8_t group)
+{
+    if (!group || group > GROUP_COUNT || profile->receivers[group - 1] != RECEIVER_AD200_PRO_II) {
+        return false;
+    }
+    const uint8_t active = settings_multi_group(profile);
+    return !active || active == group;
 }
 
 const char *settings_power_label(uint8_t attenuation)

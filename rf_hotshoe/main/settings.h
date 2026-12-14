@@ -13,11 +13,18 @@ enum {
     GROUP_MODE_M = 1,
     GROUP_MODE_TTL = 2,
     GROUP_MODE_MULTI = 3,
-    AD200_PRO_II_GROUP = 2,
     POWER_LIMIT = 90,
     MULTI_POWER_MIN = 20,
     MULTI_HZ_MAX = 99,
 };
+
+typedef enum {
+    RECEIVER_GENERIC,
+    RECEIVER_V860_II,
+    RECEIVER_AD200_PRO,
+    RECEIVER_AD200_PRO_II,
+    RECEIVER_COUNT,
+} receiver_model_t;
 
 typedef struct {
     uint8_t mode;   /* GROUP_MODE_* */
@@ -41,9 +48,11 @@ typedef struct {
     uint16_t burst_interval_ms;          /* 200..5000 */
     uint8_t boot_apply_power;            /* 1 = push groups at boot */
     uint8_t legacy_padding;              /* keeps the 22-byte legacy layout */
-    multi_setting_t multi;               /* AD200 Pro II MULTI */
+    multi_setting_t multi;               /* Shared Multi parameters */
     uint8_t test_group;                  /* 0 = all, 1..GROUP_COUNT */
     uint8_t radio_id;                    /* 0 = OFF, 1..99 */
+    uint8_t v2_padding;                  /* Keeps the previous 28-byte layout */
+    uint8_t receivers[GROUP_COUNT];      /* receiver_model_t for each group */
 } settings_t;
 
 typedef struct {
@@ -57,7 +66,12 @@ esp_err_t settings_init(void);
 settings_snapshot_t settings_get(void);
 esp_err_t settings_save(const settings_t *next, uint32_t expected_revision);
 
-uint8_t settings_power_limit(uint8_t group); /* 1 = A, 6 = F */
+const char *settings_receiver_name(receiver_model_t receiver);
+uint8_t settings_receiver_power_limit(receiver_model_t receiver);
+bool settings_set_receiver(settings_t *profile, uint8_t group, receiver_model_t receiver);
+uint8_t settings_power_limit(const settings_t *profile, uint8_t group); /* 1 = A, 6 = F */
+uint8_t settings_multi_group(const settings_t *profile); /* 0 = inactive */
+bool settings_can_multi(const settings_t *profile, uint8_t group);
 const char *settings_power_label(uint8_t attenuation);
 const char *settings_mode_label(uint8_t mode);
 bool settings_parse_power(const char *text, uint8_t *attenuation);

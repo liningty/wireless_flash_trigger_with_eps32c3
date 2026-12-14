@@ -167,8 +167,9 @@ static bool apply_group_now(uint8_t group)
     const group_setting_t *setting = &snapshot.values.groups[group - 1];
     const uint8_t mode = setting->mode;
     uint8_t level = mode == GROUP_MODE_MULTI ? snapshot.values.multi.level : setting->level;
-    if (level > settings_power_limit(group)) {
-        level = settings_power_limit(group);
+    const uint8_t limit = settings_power_limit(&snapshot.values, group);
+    if (level > limit) {
+        level = limit;
     }
 
     const bool sent = transmit_profile(&snapshot.values, group, false);
@@ -196,8 +197,8 @@ static void apply_all_now(void)
 static bool prepare_test_groups(const settings_t *profile, uint8_t selected, uint8_t *muted)
 {
     if (!selected) {
-        return profile->groups[AD200_PRO_II_GROUP - 1].mode != GROUP_MODE_MULTI ||
-               transmit_profile(profile, AD200_PRO_II_GROUP, false);
+        const uint8_t multi_group = settings_multi_group(profile);
+        return !multi_group || transmit_profile(profile, multi_group, false);
     }
     if (profile->groups[selected - 1].mode == GROUP_MODE_OFF) return false;
     for (uint8_t group = 1; group <= GROUP_COUNT; ++group) {
@@ -267,9 +268,9 @@ static void fire_now(const rf_job_t *job)
 {
     const settings_t profile = settings_get().values;
     const bool camera = job->source == RF_SRC_HOTSHOE;
-    const bool multi_test = !camera && job->source != RF_SRC_BURST &&
-                            (!job->group || job->group == AD200_PRO_II_GROUP) &&
-                            profile.groups[AD200_PRO_II_GROUP - 1].mode == GROUP_MODE_MULTI;
+    const uint8_t multi_group = settings_multi_group(&profile);
+    const bool multi_test = !camera && job->source != RF_SRC_BURST && multi_group &&
+                            (!job->group || job->group == multi_group);
     uint8_t muted = 0;
     portENTER_CRITICAL(&status_lock);
     status.firing = true;
@@ -338,7 +339,8 @@ static void burst_task(void *arg)
     const settings_snapshot_t snapshot = settings_get();
     int64_t next = esp_timer_get_time();
     for (uint8_t shot = 0; shot < snapshot.values.burst_count && !burst_cancel; ++shot) {
-        if (settings_get().values.groups[AD200_PRO_II_GROUP - 1].mode == GROUP_MODE_MULTI) break;
+        const settings_snapshot_t live = settings_get();
+        if (settings_multi_group(&live.values)) break;
         if (!rf_link_fire(RF_SRC_BURST)) break;
         next += (int64_t)snapshot.values.burst_interval_ms * 1000;
         while (esp_timer_get_time() < next && !burst_cancel) {
@@ -526,8 +528,8 @@ void rf_link_set_channel(uint8_t channel)
 
 bool rf_link_start_burst(void)
 {
-    if (burst_active || !rf_link_status().ready ||
-        settings_get().values.groups[AD200_PRO_II_GROUP - 1].mode == GROUP_MODE_MULTI) {
+    const settings_snapshot_t live = settings_get();
+    if (burst_active || !rf_link_status().ready || settings_multi_group(&live.values)) {
         return false;
     }
     burst_active = true;

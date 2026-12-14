@@ -16,6 +16,14 @@
 
 官方发布来源和档位规格。 [V860 II C/N](https://www.godox.com/firmware-flash_11/) · [V860 II S/F/O](https://www.godox.com/firmware-flash_12/) · [V860 II 手册](https://www.manualslib.com/manual/1169853/Godox-V860-Ii.html) · [AD200 Pro 固件](https://www.godox.com/product-d/AD200Pro.html) · [AD200 Pro 手册](https://www.godox.com/static/upload/file/20241203/1733194849281630.pdf#page=18) · [AD200 Pro II](https://www.godox.com/product-b/Flash/AD200ProII.html)
 
+## Godox Firmware Lab 对照
+
+| 核对项 | 对本工程的应用 |
+| --- | --- |
+| V860 II-N G1 标定档案记录 1/128 至 1/1。AD200 Pro 与 AD200 Pro II 的原厂最低功率分别为 1/256 和 1/512。 | 触摸界面、串口和射频层使用同一组灯型限制。原 A/B 默认分配随旧配置迁移。 [V860 II-N G1 审计](https://github.com/shengmojiaogexing/godox-firmware-lab/blob/6b198869b253531af004b0c324728bce143264d4/devices/v860iin/README.md) · [AD200 Pro 手册](https://www.godox.com/static/upload/file/20241203/1733194849281630.pdf#page=18) · [AD200 Pro II 规格](https://www.godox.com/product-b/Flash/AD200ProII.html) |
+| AD200 Pro II 的原厂同步字采用 `50024 / (ID + 1)`。AD100 Pro 的记录也采用按组过滤的 `A9` 属性帧。 | 灯型配置沿用现有 CH/ID 和 A–F 地址。AD200 Pro II 的 Multi 可随灯型配置移动到 A–F 任一组，沿用已实测的快门触发与延时释放序列。 [AD200 Pro II 同步字分析](https://github.com/shengmojiaogexing/godox-firmware-lab/blob/6b198869b253531af004b0c324728bce143264d4/devices/ad200proii/README.md) · [AD100 Pro 射频协议](https://github.com/shengmojiaogexing/godox-firmware-lab/blob/6b198869b253531af004b0c324728bce143264d4/devices/ad100pro/docs/03_rf_protocol.md) |
+| AD200 Pro II 原厂规格列出 `0–9` 和 `A–F`。参考项目扩展了部分旧机的分组、功率档位、私有同步字和自定义 TTL。 | 数字分组需要验证各机型的原厂组地址及广播试闪行为。参考项目的扩展功能依赖相应灯体或发射器固件，适合按设备独立验证。 [AD200 Pro II 规格](https://www.godox.com/product-b/Flash/AD200ProII.html) · [Firmware Lab 设备清单](https://github.com/shengmojiaogexing/godox-firmware-lab/blob/6b198869b253531af004b0c324728bce143264d4/docs/%E8%AE%BE%E5%A4%87%E6%B8%85%E5%8D%95.md) |
+
 ## 本机记录
 
 - 开发板 CH14、ID OFF。V860 II 在 A 组，用户确认闪灯屏幕显示 `M 1/64`。八个整档已从串口发送，其他档位的逐档显示尚未核对。
