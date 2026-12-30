@@ -67,6 +67,7 @@ static void status(void)
     printf("RF ready=%d failed=%d fires=%lu hotshoe=%lu dropped=%lu latency=%luus %s\n",
            rf.ready, rf.failed, (unsigned long)rf.fires, (unsigned long)rf.hotshoe_fires,
            (unsigned long)rf.dropped, (unsigned long)rf.last_latency_us, rf.error);
+    printf("BUSY firing=%d burst=%d\n", rf.firing, rf.burst_running);
     printf("HS enabled=%d level=%d (1=open, 0=camera contact closed)\n",
            hotshoe_get_enabled(), hotshoe_level());
 }

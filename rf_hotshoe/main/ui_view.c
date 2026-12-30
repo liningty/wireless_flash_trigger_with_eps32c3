@@ -25,6 +25,9 @@ static const box_t settings_btn = {186, 10, 42, 26};
 static const box_t back_btn = {176, 10, 52, 26};
 static const box_t status_card = {12, 46, 216, 78};
 static const box_t id_pill = {150, 54, 64, 26};
+static const box_t panel_ch_pill = {116, 49, 58, 26};
+static const box_t panel_settings_btn = {178, 49, 44, 26};
+static const box_t panel_id_pill = {150, 79, 64, 23};
 static const box_t scope_btn = {10, 252, 57, 48};
 static const box_t test_btn = {74, 252, 84, 48};
 static const box_t burst_btn = {168, 252, 62, 48};
@@ -103,7 +106,7 @@ static void fill(const strip_t *strip, box_t box, uint16_t color)
 
 static void rounded(const strip_t *strip, box_t box, uint16_t color)
 {
-    static const uint8_t corners[] = {4, 2, 1, 1};
+    static const uint8_t corners[] = {9, 6, 4, 3, 2, 1, 1, 1};
     const int edge = sizeof(corners);
     fill(strip, (box_t){box.x, box.y + edge, box.w, box.h - 2 * edge}, color);
     for (int row = 0; row < edge; ++row) {
@@ -233,6 +236,16 @@ static int level_count(const ui_model_t *model)
 
 static uint16_t state_accent(const ui_model_t *model, const char **title, const char **subtitle)
 {
+    if (model->remote_panel && !model->remote_known) {
+        *title = "C3 OFFLINE";
+        *subtitle = "UART 115200";
+        return AMBER;
+    }
+    if (model->remote_panel && model->control_locked) {
+        *title = "LOCK";
+        *subtitle = "HOLD TO UNLOCK";
+        return AMBER;
+    }
     if (model->rf.failed) {
         *title = "射频故障";
         *subtitle = model->rf.error[0] ? model->rf.error : "请重启设备";
@@ -250,7 +263,7 @@ static uint16_t state_accent(const ui_model_t *model, const char **title, const 
     }
     if (model->rf.fires && model->now_us - model->rf.last_fire_us < 700000) {
         *title = "已引闪";
-        *subtitle = "热靴同步 · 闪光已发出";
+        *subtitle = model->remote_panel ? "射频已发出" : "热靴同步 · 闪光已发出";
         return MINT;
     }
     *title = "热靴就绪";
@@ -264,6 +277,7 @@ static void header(const strip_t *strip, const ui_model_t *model, bool home)
         button(strip, back_btn, "返回", SMALL, CARD, MUTED);
         return;
     }
+    if (model->remote_panel) return;
     text_at(strip, 12, 8, LARGE, "神牛引闪", WHITE);
     char channel[8];
     snprintf(channel, sizeof(channel), "CH%02u", (unsigned)model->settings.channel);
@@ -279,7 +293,15 @@ static void status_card_render(const strip_t *strip, const ui_model_t *model)
 
     rounded(strip, status_card, CARD);
     fill(strip, (box_t){status_card.x, status_card.y + 8, 3, status_card.h - 16}, accent);
-    text_at(strip, 26, 54, LARGE, title, accent);
+    if (model->remote_panel) {
+        char channel[8];
+        snprintf(channel, sizeof(channel), "CH%02u", (unsigned)model->settings.channel);
+        text_at(strip, 24, 52, MEDIUM, "神牛引闪", WHITE);
+        button(strip, panel_ch_pill, channel, SMALL, RAISED, MINT);
+        button(strip, panel_settings_btn, "设置", SMALL, RAISED, WHITE);
+    }
+    text_at(strip, 26, model->remote_panel ? 81 : 54, model->remote_panel ? MEDIUM : LARGE,
+            title, accent);
 
     char id[10];
     if (model->settings.radio_id) {
@@ -287,7 +309,7 @@ static void status_card_render(const strip_t *strip, const ui_model_t *model)
     } else {
         snprintf(id, sizeof(id), "ID OFF");
     }
-    button(strip, id_pill, id, SMALL, RAISED,
+    button(strip, model->remote_panel ? panel_id_pill : id_pill, id, SMALL, RAISED,
            model->settings.radio_id ? MINT : MUTED);
 
     uint16_t sub_ink = MUTED;
@@ -295,10 +317,15 @@ static void status_card_render(const strip_t *strip, const ui_model_t *model)
         subtitle = model->notice;
         sub_ink = MINT;
     }
-    text_at(strip, 26, 84, SMALL, subtitle, sub_ink);
+    text_at(strip, 26, model->remote_panel ? 104 : 84, SMALL, subtitle, sub_ink);
+    if (model->remote_panel) return;
 
     char detail[64];
-    if (model->rf.failed) {
+    if (model->remote_panel && model->supply_mv > 0) {
+        snprintf(detail, sizeof(detail), "SYS %d.%02d V · X %lu",
+                 model->supply_mv / 1000, model->supply_mv % 1000 / 10,
+                 (unsigned long)model->rf.hotshoe_fires);
+    } else if (model->rf.failed) {
         snprintf(detail, sizeof(detail), "CH%02u · 组 A-F", (unsigned)model->settings.channel);
     } else if (model->rf.hotshoe_fires) {
         snprintf(detail, sizeof(detail), "热靴触发 %lu 次 · 上次 %lu.%lums",
@@ -316,12 +343,16 @@ static void group_tile_render(const strip_t *strip, const ui_model_t *model, int
     const group_setting_t *group = &model->settings.groups[index];
     const box_t tile = group_tile(index);
     const uint16_t accent = mode_color(group->mode);
-    rounded(strip, tile, CARD);
+    const bool focus = model->remote_panel && model->group == index;
+    rounded(strip, tile, focus ? RAISED : CARD);
 
     char letter[2] = {(char)('A' + index), 0};
     text_at(strip, tile.x + 7, tile.y + 4, LARGE, letter, accent);
-    text_at(strip, tile.x + 30, tile.y + 9, SMALL, settings_mode_label(group->mode), accent);
-    if (group->mode == GROUP_MODE_OFF) {
+    text_at(strip, tile.x + 30, tile.y + 9, SMALL,
+            model->remote_panel && !model->remote_known ? "--" : settings_mode_label(group->mode), accent);
+    if (model->remote_panel && !model->remote_known) {
+        text_at(strip, tile.x + 7, tile.y + 32, SMALL, "等待", MUTED);
+    } else if (group->mode == GROUP_MODE_OFF) {
         text_at(strip, tile.x + 7, tile.y + 32, SMALL, "不参与", MUTED);
     } else {
         text_at(strip, tile.x + 7, tile.y + 32, SMALL,
@@ -340,7 +371,7 @@ static void home_page(const strip_t *strip, const ui_model_t *model)
     char label[10];
     snprintf(label, sizeof(label), "%c 组", (char)('A' + (scope ? scope - 1 : 0)));
     button(strip, scope_btn, scope ? label : "全部", MEDIUM, RAISED, MINT);
-    const bool can_fire = model->rf.ready && !model->rf.burst_running && !model->rf.firing &&
+    const bool can_fire = !model->control_locked && model->rf.ready && !model->rf.burst_running && !model->rf.firing &&
                           (!scope || model->settings.groups[scope - 1].mode != GROUP_MODE_OFF);
     button(strip, test_btn, "试闪", LARGE, can_fire ? MINT : CARD, can_fire ? BG : MUTED);
     if (model->rf.burst_running) {
@@ -387,7 +418,13 @@ static void group_page(const strip_t *strip, const ui_model_t *model)
     const char *hint = group->mode == GROUP_MODE_M ? "手动功率 · 点选立即下发" :
                        group->mode == GROUP_MODE_TTL ? "TTL 固定档位 · 无相机测光" :
                        "关闭 · 该组不参与引闪";
-    text_at(strip, 12, 100, SMALL, model->notice_active ? model->notice : hint, MUTED);
+    if (model->knob_edit) {
+        char adjustment[26];
+        snprintf(adjustment, sizeof(adjustment), "%s  按下确认", settings_power_label(model->knob_level));
+        text_at(strip, 12, 100, SMALL, adjustment, MINT);
+    } else {
+        text_at(strip, 12, 100, SMALL, model->notice_active ? model->notice : hint, MUTED);
+    }
 
     if (group->mode == GROUP_MODE_OFF) {
         rounded(strip, (box_t){12, 124, 216, 120}, CARD);
@@ -399,7 +436,7 @@ static void group_page(const strip_t *strip, const ui_model_t *model)
 
     const int count = level_count(model);
     for (int index = 0; index < count; ++index) {
-        const bool selected = attenuation_list[index] == group->level;
+        const bool selected = attenuation_list[index] == (model->knob_edit ? model->knob_level : group->level);
         button(strip, level_cell(index), settings_power_label(attenuation_list[index]),
                MEDIUM, selected ? MINT : CARD, selected ? BG : WHITE);
     }
@@ -505,9 +542,11 @@ static void settings_page(const strip_t *strip, const ui_model_t *model)
         "频道", "识别号", "触发序列", "热靴触发", "同步间隔", "屏幕亮度", "开机下发", "恢复默认",
     };
     static const char *const brightness[] = {"低", "中", "高"};
+    static const char *const panel_labels[] = {"SYS V", "LOCK", "刷新"};
     for (int row = 0; row < 8; ++row) {
         rounded(strip, settings_row(row), CARD);
-        text_at(strip, 22, settings_row(row).y + 7, SMALL, labels[row], WHITE);
+        text_at(strip, 22, settings_row(row).y + 7, SMALL,
+                model->remote_panel && row >= 5 ? panel_labels[row - 5] : labels[row], WHITE);
         char value[16];
         uint16_t ink = MUTED;
         switch (row) {
@@ -535,15 +574,27 @@ static void settings_page(const strip_t *strip, const ui_model_t *model)
             snprintf(value, sizeof(value), "%u ms", (unsigned)model->settings.sync_gap_ms);
             break;
         case 5:
-            snprintf(value, sizeof(value), "%s", brightness[model->settings.brightness]);
+            if (!model->remote_panel) {
+                snprintf(value, sizeof(value), "%s", brightness[model->settings.brightness]);
+            } else if (model->supply_mv > 0) {
+                snprintf(value, sizeof(value), "%d.%02d V",
+                         model->supply_mv / 1000, model->supply_mv % 1000 / 10);
+            } else {
+                snprintf(value, sizeof(value), "--");
+            }
             break;
         case 6:
-            snprintf(value, sizeof(value), "%s", model->settings.boot_apply_power ? "开" : "关");
-            ink = model->settings.boot_apply_power ? MINT : MUTED;
+            if (model->remote_panel) {
+                snprintf(value, sizeof(value), "%s", model->control_locked ? "ON" : "OFF");
+                ink = model->control_locked ? AMBER : MUTED;
+            } else {
+                snprintf(value, sizeof(value), "%s", model->settings.boot_apply_power ? "开" : "关");
+                ink = model->settings.boot_apply_power ? MINT : MUTED;
+            }
             break;
         default:
             snprintf(value, sizeof(value), ">");
-            ink = RED;
+            ink = model->remote_panel ? MINT : RED;
             break;
         }
         text_right(strip, 216, settings_row(row).y + 7, SMALL, value, ink);
@@ -591,7 +642,8 @@ static void channel_page(const strip_t *strip, const ui_model_t *model)
     rounded(strip, (box_t){60, 76, 120, 82}, CARD);
     text_at(strip, 78, 86, SMALL, "CH", MUTED);
     char value[8];
-    snprintf(value, sizeof(value), "%02u", (unsigned)model->settings.channel);
+    const unsigned selected_channel = model->knob_edit ? model->knob_channel : model->settings.channel;
+    snprintf(value, sizeof(value), "%02u", selected_channel);
     text_in(strip, (box_t){60, 104, 120, 46}, value, LARGE, MINT);
 
     button(strip, channel_minus(), "-", LARGE, RAISED, WHITE);
@@ -600,7 +652,7 @@ static void channel_page(const strip_t *strip, const ui_model_t *model)
     for (int index = 0; index < 4; ++index) {
         char label[8];
         snprintf(label, sizeof(label), "%u", (unsigned)presets[index]);
-        const bool current = presets[index] == model->settings.channel;
+        const bool current = presets[index] == selected_channel;
         button(strip, channel_preset(index), label, MEDIUM, current ? MINT : CARD,
                current ? BG : WHITE);
     }
@@ -653,6 +705,12 @@ void ui_render_strip(const ui_model_t *model, int top, uint16_t *pixels)
         receiver_page(&strip, model);
         break;
     }
+    if (model->remote_panel && model->notice_active && model->page != PAGE_HOME &&
+        model->page != PAGE_GROUP) {
+        const box_t toast = {0, 303, UI_WIDTH, 17};
+        fill(&strip, toast, CARD);
+        text_in(&strip, toast, model->notice, SMALL, MINT);
+    }
 }
 
 void ui_render_splash(int top, uint16_t *pixels)
@@ -669,19 +727,20 @@ void ui_render_splash(int top, uint16_t *pixels)
 
 ui_event_t ui_view_touch(const ui_model_t *model, int x, int y)
 {
-    if (model->page != PAGE_HOME && contains(back_btn, x, y)) {
+    const box_t back_hit = model->remote_panel ? (box_t){170, 0, UI_WIDTH - 170, 44} : back_btn;
+    if (model->page != PAGE_HOME && contains(back_hit, x, y)) {
         return (ui_event_t){ACT_BACK, 0};
     }
 
     switch (model->page) {
     case PAGE_HOME:
-        if (contains(ch_pill, x, y)) {
+        if (contains(model->remote_panel ? panel_ch_pill : ch_pill, x, y)) {
             return (ui_event_t){ACT_CHANNEL_OPEN, 0};
         }
-        if (contains(settings_btn, x, y)) {
+        if (contains(model->remote_panel ? panel_settings_btn : settings_btn, x, y)) {
             return (ui_event_t){ACT_SETTINGS_OPEN, 0};
         }
-        if (contains(id_pill, x, y)) {
+        if (contains(model->remote_panel ? panel_id_pill : id_pill, x, y)) {
             return (ui_event_t){ACT_ID_OPEN, 0};
         }
         for (int index = 0; index < GROUP_COUNT; ++index) {

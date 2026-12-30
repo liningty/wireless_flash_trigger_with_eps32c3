@@ -35,6 +35,13 @@ typedef struct {
     bool dimmed;
     bool notice_active;
     char notice[28];
+    bool remote_panel;
+    bool remote_known;
+    bool control_locked;
+    bool knob_edit;
+    uint8_t knob_level;
+    uint8_t knob_channel;
+    int supply_mv;
 } ui_model_t;
 
 typedef enum {
