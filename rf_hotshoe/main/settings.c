@@ -222,6 +222,58 @@ esp_err_t settings_save(const settings_t *next, uint32_t expected_revision)
     return err;
 }
 
+static const char *const lighting_keys[LIGHTING_PRESET_COUNT] = {
+    "lighting_1", "lighting_2", "lighting_3", "lighting_4", "lighting_5", "lighting_6",
+};
+
+const uint8_t settings_zoom_steps[ZOOM_STEP_COUNT] = {0, 20, 24, 28, 35, 50, 70, 80, 105, 135, 200};
+
+esp_err_t settings_store_lighting(unsigned slot)
+{
+    if (slot >= LIGHTING_PRESET_COUNT) return ESP_ERR_INVALID_ARG;
+    if (!lock) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    if (current.persistent) {
+        err = nvs_set_blob(storage, lighting_keys[slot], &current.values, sizeof(current.values));
+        if (err == ESP_OK) err = nvs_commit(storage);
+    }
+    xSemaphoreGive(lock);
+    return err;
+}
+
+esp_err_t settings_read_lighting(unsigned slot, settings_t *next)
+{
+    if (slot >= LIGHTING_PRESET_COUNT || !next) return ESP_ERR_INVALID_ARG;
+    if (!lock) return ESP_ERR_INVALID_STATE;
+    settings_t saved;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    const bool loaded = current.persistent && load_blob(lighting_keys[slot], sizeof(saved), 0, &saved);
+    xSemaphoreGive(lock);
+    if (!loaded) return ESP_FAIL;
+    memcpy(next->groups, saved.groups, sizeof(next->groups));
+    memcpy(next->receivers, saved.receivers, sizeof(next->receivers));
+    next->multi = saved.multi;
+    return ESP_OK;
+}
+
+bool settings_shift_manual(settings_t *profile, int attenuation_step)
+{
+    if (!profile || (attenuation_step != -10 && attenuation_step != 10)) return false;
+    bool any = false;
+    for (unsigned i = 0; i < GROUP_COUNT; ++i) {
+        if (profile->groups[i].mode != GROUP_MODE_M) continue;
+        const int level = profile->groups[i].level + attenuation_step;
+        if (level < 0 || level > settings_power_limit(profile, i + 1)) return false;
+        any = true;
+    }
+    if (!any) return false;
+    for (unsigned i = 0; i < GROUP_COUNT; ++i) {
+        if (profile->groups[i].mode == GROUP_MODE_M) profile->groups[i].level += attenuation_step;
+    }
+    return true;
+}
+
 const char *settings_receiver_name(receiver_model_t receiver)
 {
     return (unsigned)receiver < RECEIVER_COUNT ? receiver_models[receiver].name : "";

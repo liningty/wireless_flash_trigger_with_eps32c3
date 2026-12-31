@@ -14,17 +14,24 @@
 
 _Static_assert((int)UI_WIDTH == (int)TK018_WIDTH, "panel width");
 
-enum { TOP_INSET = 3, BOTTOM_INSET = 3, DRAW_HEIGHT = TK018_HEIGHT - TOP_INSET - BOTTOM_INSET,
-       CORNER_RADIUS = 31, DISPLAY_REFRESH_MS = 950 };
+enum { TOP_INSET = 6, BOTTOM_INSET = 7, DRAW_HEIGHT = TK018_HEIGHT - TOP_INSET - BOTTOM_INSET,
+       CORNER_RADIUS = 36, EDGE_FEATHER = 5, DISPLAY_REFRESH_MS = 950, SPLASH_HOLD_MS = 1200 };
+
+enum { SETTINGS_NOTICE_US = 850000, NOTICE_US = 2200000, TEST_RESULT_US = 5000000 };
 
 static const char *TAG = "s3_panel";
+extern const uint8_t boot_splash[] asm("_binary_boot_splash_rgb565_start");
 
 #ifdef S3_UART_FIXTURE
 void uart_fixture_verify(void);
 #endif
-static ui_model_t panel = {.remote_panel = true};
+static ui_model_t panel = {.remote_panel = true, .lamp_level = 5};
 static ui_page_t parent_page;
 static int64_t notice_until;
+static int64_t test_until;
+static int64_t test_ack_at;
+static uint32_t test_baseline;
+static int64_t preset_confirm_until;
 static uint16_t strip[UI_WIDTH * UI_STRIP];
 static ui_page_t previous_page = -1;
 static uint8_t previous_group;
@@ -32,8 +39,8 @@ static int logical_y(ui_page_t page, int row)
 {
     // The S3 home toolbar lives in the status card. Omit the empty legacy
     // header and footer instead of shrinking the useful cards into the center.
-    const int first = page == PAGE_HOME ? 40 : 0;
-    const int end = page == PAGE_HOME ? 306 : UI_HEIGHT;
+    const int first = page == PAGE_HOME ? 38 : 0;
+    const int end = page == PAGE_HOME ? 308 : UI_HEIGHT;
     return first + row * (end - first) / DRAW_HEIGHT;
 }
 
@@ -47,7 +54,8 @@ static void notice(const char *message)
 {
     snprintf(panel.notice, sizeof(panel.notice), "%s", message);
     panel.notice_active = true;
-    notice_until = panel.now_us + 2200000;
+    notice_until = panel.now_us + (panel.page == PAGE_SETTINGS || panel.page == PAGE_LIGHTING || panel.page == PAGE_LAMP
+                                  ? SETTINGS_NOTICE_US : NOTICE_US);
 }
 
 static int clamp(int v, int low, int high)
@@ -70,17 +78,23 @@ static bool send_command(const char *command)
         notice("C3 OFFLINE");
         return false;
     }
+    if (panel.test_state == UI_TEST_SENT || panel.test_state == UI_TEST_QUEUED) {
+        notice("等待射频");
+        return false;
+    }
     if (!radio_send(command)) {
         notice("等待射频");
         return false;
     }
-    notice("正在下发");
+    // Show the result once the radio replies, so settings actions only flash once.
+    if (panel.page != PAGE_SETTINGS && panel.page != PAGE_LIGHTING && panel.page != PAGE_LAMP) notice("正在下发");
     return true;
 }
 
 static void open_page(ui_page_t page, ui_page_t parent)
 {
     panel.knob_edit = false;
+    preset_confirm_until = 0;
     panel.page = page;
     parent_page = parent;
 }
@@ -117,7 +131,13 @@ static void request_test(void)
     }
     char command[16] = "FIRE ALL";
     if (group) snprintf(command, sizeof(command), "FIRE %c", 'A' + group - 1);
-    send_command(command);
+    if (send_command(command)) {
+        panel.test_scope = group;
+        panel.test_state = UI_TEST_SENT;
+        test_baseline = panel.rf.console_tests;
+        test_until = panel.now_us + TEST_RESULT_US;
+        panel.notice_active = false;
+    }
 }
 
 static void dispatch(ui_event_t event)
@@ -135,6 +155,8 @@ static void dispatch(ui_event_t event)
     case ACT_BACK:
         if (panel.page == PAGE_MULTI || panel.page == PAGE_RECEIVER) {
             open_page(PAGE_GROUP, PAGE_HOME);
+        } else if (panel.page == PAGE_LAMP) {
+            open_page(PAGE_LIGHTING, PAGE_SETTINGS);
         } else {
             open_page(parent_page, PAGE_HOME);
         }
@@ -143,9 +165,52 @@ static void dispatch(ui_event_t event)
         panel.group = event.arg;
         open_page(PAGE_GROUP, PAGE_HOME);
         return;
+    case ACT_GROUP_NEXT:
+        panel.group = cycle(panel.group, 1, GROUP_COUNT);
+        panel.knob_edit = false;
+        return;
     case ACT_SETTINGS_OPEN:
         open_page(PAGE_SETTINGS, PAGE_HOME);
         return;
+    case ACT_LIGHTING_OPEN:
+        open_page(PAGE_LIGHTING, PAGE_SETTINGS);
+        return;
+    case ACT_LAMP_OPEN:
+        open_page(PAGE_LAMP, PAGE_LIGHTING);
+        return;
+    case ACT_LAMP_LEVEL:
+        panel.lamp_level = clamp(panel.lamp_level + event.arg, 1, 10);
+        return;
+    case ACT_LAMP_SWITCH:
+        snprintf(command, sizeof(command), "LAMP %c %d", group, event.arg);
+        break;
+    case ACT_LAMP_APPLY:
+        snprintf(command, sizeof(command), "LEVEL %c %u", group, (unsigned)panel.lamp_level);
+        break;
+    case ACT_ZOOM_SET:
+        snprintf(command, sizeof(command), "ZOOM %c %d", group, event.arg);
+        break;
+    case ACT_LIGHTING_SLOT:
+        panel.lighting_slot = event.arg;
+        preset_confirm_until = 0;
+        return;
+    case ACT_PRESET_SAVE:
+        if (preset_confirm_until <= panel.now_us) {
+            preset_confirm_until = panel.now_us + 3000000;
+            notice("再按保存");
+            return;
+        }
+        preset_confirm_until = 0;
+        snprintf(command, sizeof(command), "PRESET SAVE %u", (unsigned)panel.lighting_slot + 1);
+        break;
+    case ACT_PRESET_LOAD:
+        preset_confirm_until = 0;
+        snprintf(command, sizeof(command), "PRESET LOAD %u", (unsigned)panel.lighting_slot + 1);
+        break;
+    case ACT_RATIO_STEP:
+        preset_confirm_until = 0;
+        snprintf(command, sizeof(command), "RATIO %c", event.arg > 0 ? '+' : '-');
+        break;
     case ACT_CHANNEL_OPEN:
         open_page(PAGE_CHANNEL, panel.page);
         return;
@@ -362,45 +427,78 @@ static void read_touch(gesture_t *gesture)
     gesture->down = gesture->canceled = false;
 }
 
-static esp_err_t draw_panel(const ui_model_t *model)
+static int rounded_edge_inset(int edge_y, int depth)
+{
+    if (edge_y < depth) return TK018_WIDTH / 2;
+    const int dy = CORNER_RADIUS - 1 - edge_y;
+    if (dy <= 0) return depth;
+    const int radius = CORNER_RADIUS - depth;
+    int inset = depth;
+    for (; inset < CORNER_RADIUS; ++inset) {
+        const int dx = CORNER_RADIUS - 1 - inset;
+        if (dx * dx + dy * dy < radius * radius) break;
+    }
+    return inset;
+}
+
+static uint16_t fade_edge(uint16_t wire_pixel, int coverage)
+{
+    const uint16_t pixel = __builtin_bswap16(wire_pixel);
+    const unsigned r = ((pixel >> 11) * coverage + EDGE_FEATHER / 2) / EDGE_FEATHER;
+    const unsigned g = (((pixel >> 5) & 63) * coverage + EDGE_FEATHER / 2) / EDGE_FEATHER;
+    const unsigned b = ((pixel & 31) * coverage + EDGE_FEATHER / 2) / EDGE_FEATHER;
+    return __builtin_bswap16((uint16_t)((r << 11) | (g << 5) | b));
+}
+
+static esp_err_t draw_panel(const ui_model_t *model, bool splash)
 {
     const bool changed_view = previous_page != model->page ||
                               (model->page == PAGE_GROUP && previous_group != model->group);
     uint16_t *buffer = tk018_draw_buffer();
+    const uint16_t background = __builtin_bswap16(ui_view_background(model->remote_panel));
     int strip_top = -1;
     for (int start = 0; start < TK018_SCAN_HEIGHT; start += TK018_MAX_ROWS) {
         const int rows = clamp(TK018_SCAN_HEIGHT - start, 1, TK018_MAX_ROWS);
         for (int offset = 0; offset < rows; ++offset) {
             const int row = start + offset;
             uint16_t *output = buffer + offset * TK018_SCAN_WIDTH;
-            // Rotate the visible area and overwrite the remaining GRAM with the background.
             const int visible_y = TK018_HEIGHT - 1 - row;
             const int y = visible_y - TOP_INSET;
-            if (y < 0 || y >= DRAW_HEIGHT) {
-                for (int x = 0; x < TK018_WIDTH; ++x) {
-                    output[x] = __builtin_bswap16(0x08A3);
-                }
+            if (visible_y < 0) {
+                memset(output, 0, TK018_SCAN_WIDTH * sizeof(*output));
                 continue;
             }
-            const int source = logical_y(model->page, y);
-            const int top = source / UI_STRIP * UI_STRIP;
-            if (top != strip_top) {
-                ui_render_strip(model, top, strip);
-                strip_top = top;
+            const uint16_t *line = NULL;
+            if (y >= 0 && y < DRAW_HEIGHT) {
+                const int source = splash ? y * UI_HEIGHT / DRAW_HEIGHT : logical_y(model->page, y);
+                const int top = source / UI_STRIP * UI_STRIP;
+                if (top != strip_top) {
+                    if (splash) ui_render_panel_splash(top, strip, boot_splash);
+                    else ui_render_strip(model, top, strip);
+                    strip_top = top;
+                }
+                line = strip + (source - top) * UI_WIDTH;
             }
             const int near_y = visible_y < TK018_HEIGHT / 2 ? visible_y : row;
-            const int dy = CORNER_RADIUS - near_y;
-            const uint16_t *line = strip + (source - top) * UI_WIDTH;
+            int insets[EDGE_FEATHER];
+            for (int depth = 0; depth < EDGE_FEATHER; ++depth) {
+                insets[depth] = rounded_edge_inset(near_y, depth);
+            }
             for (int x = 0; x < TK018_WIDTH; ++x) {
                 const int near_x = x < TK018_WIDTH / 2 ? x : TK018_WIDTH - 1 - x;
-                const int dx = CORNER_RADIUS - near_x;
-                const bool masked = dx > 0 && dy > 0 && dx * dx + dy * dy > CORNER_RADIUS * CORNER_RADIUS;
-                output[TK018_WIDTH - 1 - x] = masked ? __builtin_bswap16(0x08A3) : line[x];
+                uint16_t pixel = line ? line[x] : background;
+                if (near_x < insets[EDGE_FEATHER - 1]) {
+                    int coverage = 0;
+                    while (coverage < EDGE_FEATHER && near_x >= insets[coverage]) ++coverage;
+                    pixel = fade_edge(pixel, coverage);
+                }
+                output[TK018_WIDTH - 1 - x] = pixel;
             }
         }
         const esp_err_t err = tk018_draw(0, start, TK018_SCAN_WIDTH, rows, buffer);
         if (err != ESP_OK) return err;
     }
+    if (splash) return ESP_OK;
     if (changed_view) {
         ESP_LOGI(TAG, "LCD full frame page=%d group=%c", model->page, 'A' + model->group);
     }
@@ -415,7 +513,7 @@ static void display_task(void *arg)
     ui_model_t model;
     xQueueReceive(updates, &model, portMAX_DELAY);
     for (;;) {
-        const esp_err_t err = draw_panel(&model);
+        const esp_err_t err = draw_panel(&model, false);
         if (err != ESP_OK) ESP_LOGE(TAG, "LCD refresh failed on page %d: %s", model.page, esp_err_to_name(err));
 
         // Repeat the last complete view during idle time, as in the panel fixture.
@@ -429,6 +527,13 @@ static void display_task(void *arg)
 void app_main(void)
 {
     ESP_ERROR_CHECK(tk018_display_init());
+    const esp_err_t splash_err = draw_panel(&panel, true);
+    if (splash_err == ESP_OK) {
+        ESP_LOGI(TAG, "Boot splash displayed");
+        vTaskDelay(pdMS_TO_TICKS(SPLASH_HOLD_MS));
+    } else {
+        ESP_LOGW(TAG, "Boot splash failed: %s", esp_err_to_name(splash_err));
+    }
     const bool touch_ok = tk018_touch_init() == ESP_OK;
     inputs_init();
     radio_init();
@@ -454,10 +559,32 @@ void app_main(void)
         panel.now_us = esp_timer_get_time();
         switch (radio_feedback()) {
         case RADIO_ACCEPTED: notice("已下发"); break;
-        case RADIO_QUEUED_FIRE: notice("试闪已下发"); break;
-        case RADIO_REJECTED: notice("设置失败"); break;
-        case RADIO_TIMEOUT: notice("射频未同步"); break;
+        case RADIO_QUEUED_FIRE:
+            panel.test_state = UI_TEST_QUEUED;
+            test_ack_at = panel.now_us;
+            break;
+        case RADIO_REJECTED:
+            if (panel.test_state == UI_TEST_SENT) panel.test_state = UI_TEST_REJECTED;
+            else notice("设置失败");
+            break;
+        case RADIO_TIMEOUT:
+            if (panel.test_state == UI_TEST_SENT) panel.test_state = UI_TEST_UNKNOWN;
+            else notice("射频未同步");
+            break;
+        case RADIO_PRESET_EMPTY: notice("空预设"); break;
+        case RADIO_RATIO_LIMIT: notice("已到功率限制"); break;
+        case RADIO_LIGHTING_NOT_SENT: notice("已保存未发射"); break;
+        case RADIO_PRESET_SAVED: notice("已保存"); break;
+        case RADIO_LIGHTING_QUEUED: notice("C3 已接收"); break;
         default: break;
+        }
+        if (panel.test_state == UI_TEST_QUEUED && panel.now_us - test_ack_at >= 300000 &&
+            panel.rf.console_tests == test_baseline + 1 &&
+            panel.rf.console_test_group == panel.test_scope) {
+            panel.test_state = panel.rf.console_test_ok ? UI_TEST_FIRED : UI_TEST_FAILED;
+        } else if ((panel.test_state == UI_TEST_SENT || panel.test_state == UI_TEST_QUEUED) &&
+                   (panel.now_us >= test_until || !panel.remote_known)) {
+            panel.test_state = UI_TEST_UNKNOWN;
         }
         if (touch_ok) read_touch(&gesture);
         knob(inputs_poll(panel.now_us));

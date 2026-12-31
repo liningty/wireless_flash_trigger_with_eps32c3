@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCES = (ROOT / "main/ui_view.c", ROOT / "main/board_ui.c")
+SOURCES = (ROOT / "main/ui_view.c", ROOT / "main/board_ui.c", ROOT.parent / "s3_trigger/main/main.c")
 OUTPUT = ROOT / "main/ui_font.h"
 SIZES = ((14, 17, 13), (18, 22, 17), (22, 27, 21))
 
@@ -19,7 +19,7 @@ def main():
     cli.add_argument("font", help="Path to Noto Sans SC Medium OTF")
     args = cli.parse_args()
 
-    layout = "".join(path.read_text() for path in SOURCES)
+    layout = "".join(path.read_text(encoding="utf-8") for path in SOURCES)
     codes = sorted(set(range(0x20, 0x7F)) | {ord(char) for char in layout if ord(char) > 127})
     available = TTFont(args.font).getBestCmap()
     missing = "".join(chr(code) for code in codes if code not in available)

@@ -22,6 +22,9 @@ typedef struct {
     uint32_t dropped;
     uint32_t last_latency_us;
     uint32_t last_hotshoe_latency_us;
+    uint32_t console_tests;
+    uint8_t console_test_group;
+    bool console_test_ok;
     int64_t last_fire_us;
     int64_t last_power_us;
     bool last_power_ok;
@@ -37,6 +40,8 @@ bool rf_link_test(rf_source_t source, uint8_t group);
 void rf_link_fire_hotshoe(int64_t edge_us);
 void rf_link_apply_group(uint8_t group);
 void rf_link_apply_all(void);
+bool rf_link_apply_groups(uint8_t group_mask);
+bool rf_link_set_modifier(uint8_t group, uint8_t key, uint8_t value);
 void rf_link_set_id(uint8_t radio_id);
 void rf_link_set_channel(uint8_t channel);
 bool rf_link_start_burst(void);

@@ -28,6 +28,7 @@ static bool status_requested;
 static bool command_pending;
 static bool accepted;
 static bool rejected;
+static radio_feedback_t command_result;
 static bool fire_command;
 static bool have_rf, have_scope, have_multi, have_busy;
 static unsigned groups_seen;
@@ -89,6 +90,7 @@ bool radio_send(const char *command)
     command_pending = true;
     accepted = false;
     rejected = false;
+    command_result = RADIO_NO_EVENT;
     fire_command = strncmp(command, "FIRE ", 5) == 0;
     burst_pending = strncmp(command, "BURST ", 6) == 0;
     if (strcmp(command, "STOP") == 0) estimated_burst_end = 0;
@@ -151,6 +153,12 @@ static unsigned parse_group(const char *line, settings_t *out)
 static void consume_feedback(const char *line)
 {
     if (!command_pending) return;
+    if (strcmp(line, "preset empty") == 0) command_result = RADIO_PRESET_EMPTY;
+    if (strcmp(line, "ratio limit") == 0) command_result = RADIO_RATIO_LIMIT;
+    if (strcmp(line, "lighting saved, RF not queued") == 0) command_result = RADIO_LIGHTING_NOT_SENT;
+    if (strcmp(line, "preset saved") == 0) command_result = RADIO_PRESET_SAVED;
+    if (strcmp(line, "preset loaded") == 0 || strcmp(line, "ratio updated") == 0 ||
+        strcmp(line, "modifier queued") == 0) command_result = RADIO_LIGHTING_QUEUED;
     if (strncmp(line, "use ", 4) == 0 || strncmp(line, "unknown command", 15) == 0 ||
         strncmp(line, "save failed", 11) == 0 || strstr(line, "not queued") ||
         strstr(line, "minimum output") || strstr(line, "requires") ||
@@ -165,6 +173,9 @@ static void consume_feedback(const char *line)
         strncmp(line, "test group ", 11) == 0 || strncmp(line, "burst ", 6) == 0 ||
         (strncmp(line, "group ", 6) == 0 && strstr(line, "queued"))) {
         accepted = true;
+        if (fire_command && strncmp(line, "queued FIRE", 11) == 0) {
+            ESP_LOGI(TAG, "C3 queued FIRE");
+        }
     }
 }
 
@@ -224,11 +235,25 @@ static void process_line(char *line, ui_model_t *panel, int64_t now)
             receiver_rf.firing = firing != 0;
             receiver_rf.burst_running = burst != 0;
         }
+    } else if (strncmp(line, "TEST ", 5) == 0) {
+        unsigned long completed;
+        unsigned group, ok;
+        if (sscanf(line, "TEST done=%lu group=%u ok=%u", &completed, &group, &ok) == 3 &&
+            group <= GROUP_COUNT && ok <= 1) {
+            receiver_rf.console_tests = completed;
+            receiver_rf.console_test_group = group;
+            receiver_rf.console_test_ok = ok != 0;
+        }
     } else if (strncmp(line, "HS enabled=", 11) == 0) {
         reading = false;
         status_pending = false;
         if (!(have_rf && have_scope && have_multi && groups_seen == GROUP_MASK)) return;
-        if (!panel->remote_known) ESP_LOGI(TAG, "C3 status received");
+        if (!panel->remote_known) {
+            ESP_LOGI(TAG, "C3 status received");
+        } else if (receiver_rf.fires > panel->rf.fires) {
+            ESP_LOGI(TAG, "C3 completed RF trigger: fires=%lu latency=%luus",
+                     (unsigned long)receiver_rf.fires, (unsigned long)receiver_rf.last_latency_us);
+        }
         panel->remote_known = true;
         last_reply = now;
         next_poll = now + POLL_US;
@@ -239,7 +264,7 @@ static void process_line(char *line, ui_model_t *panel, int64_t now)
             if (accepted && burst_pending) {
                 estimated_burst_end = now + (int64_t)received.burst_count * received.burst_interval_ms * 1000;
             }
-            feedback = rejected ? RADIO_REJECTED : accepted ?
+            feedback = command_result != RADIO_NO_EVENT ? command_result : rejected ? RADIO_REJECTED : accepted ?
                        (fire_command ? RADIO_QUEUED_FIRE : RADIO_ACCEPTED) : RADIO_TIMEOUT;
             command_pending = false;
         }

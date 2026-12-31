@@ -1,4 +1,8 @@
-# ESP32-C3 摄影引闪器
+# 牛牛引闪
+
+<img src="s3_trigger/assets/boot_splash.png" alt="牛牛引闪项目 Logo" width="240">
+
+[ESP32-S3 显示与操控固件](s3_trigger/README.md)通过串口控制 ESP32-C3 射频模块。
 
 CH14、ID OFF 的 `0xBC` 调光和波形试验见 [直发实验](rf_ch14_lab/README.md)，各型号规格、固件来源和实测记录见 [灯具兼容性](docs/godox-compatibility.md)。可导入嘉立创 EDA 的原理图和固定板方案见 [Rev A 集成设计](hardware/INTEGRATION.md)。
 

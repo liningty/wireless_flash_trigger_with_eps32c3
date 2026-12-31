@@ -33,7 +33,7 @@ enum frame { PREPARE, TEST, UNPREPARE, SHUTTER, FRAME_COUNT };
 extern const uint8_t iq_start[] asm("_binary_ch14_packed_bin_start");
 extern const uint8_t iq_end[] asm("_binary_ch14_packed_bin_end");
 
-typedef enum { JOB_FIRE, JOB_GROUP, JOB_APPLY_ALL, JOB_CHANNEL, JOB_ID } job_type_t;
+typedef enum { JOB_FIRE, JOB_GROUP, JOB_APPLY_ALL, JOB_CHANNEL, JOB_ID, JOB_MODIFIER } job_type_t;
 
 typedef struct {
     job_type_t type;
@@ -42,6 +42,8 @@ typedef struct {
     int64_t edge_us;
     uint8_t group;
     uint8_t channel;
+    uint8_t property_key;
+    uint8_t property_value;
 } rf_job_t;
 
 static portMUX_TYPE radio_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -186,9 +188,10 @@ static bool apply_group_now(uint8_t group)
     return ok;
 }
 
-static void apply_all_now(void)
+static void apply_groups_now(uint8_t mask)
 {
     for (uint8_t group = 1; group <= GROUP_COUNT; ++group) {
+        if (!(mask & (1u << (group - 1)))) continue;
         apply_group_now(group);
         vTaskDelay(pdMS_TO_TICKS(10));
     }
@@ -301,6 +304,11 @@ static void fire_now(const rf_job_t *job)
     }
     status.firing = false;
     multi_test_running = false;
+    if (job->source == RF_SRC_CONSOLE) {
+        status.console_tests++;
+        status.console_test_group = job->group;
+        status.console_test_ok = test_us != 0;
+    }
     portEXIT_CRITICAL(&status_lock);
     if (test_us) {
         if (camera || !job->group) {
@@ -378,7 +386,7 @@ static void rf_task(void *arg)
                          (char)('A' + group - 1), settings_mode_label(g->mode),
                          settings_power_label(g->level));
             }
-            apply_all_now();
+            apply_groups_now((1u << GROUP_COUNT) - 1);
         } else {
             ensure_test_frame(initial.values.radio_id);
         }
@@ -400,8 +408,16 @@ static void rf_task(void *arg)
             apply_group_now(job.group);
             break;
         case JOB_APPLY_ALL:
-            apply_all_now();
+            apply_groups_now(job.group);
             break;
+        case JOB_MODIFIER: {
+            const uint8_t id = settings_get().values.radio_id;
+            const godox_property_t property = {job.group, job.property_key, job.property_value};
+            const bool sent = transmit_property(property, id);
+            const bool restored = ensure_test_frame(id) == ESP_OK;
+            if (!sent || !restored) ESP_LOGW(TAG, "group %u modifier 0x%02x failed", job.group, job.property_key);
+            break;
+        }
         case JOB_ID:
             test_resident = false;
             ensure_test_frame(settings_get().values.radio_id);
@@ -506,8 +522,21 @@ void rf_link_apply_group(uint8_t group)
 
 void rf_link_apply_all(void)
 {
-    const rf_job_t job = {.type = JOB_APPLY_ALL};
-    post(&job);
+    rf_link_apply_groups((1u << GROUP_COUNT) - 1);
+}
+
+bool rf_link_apply_groups(uint8_t group_mask)
+{
+    const rf_job_t job = {.type = JOB_APPLY_ALL, .group = group_mask};
+    return post(&job);
+}
+
+bool rf_link_set_modifier(uint8_t group, uint8_t key, uint8_t value)
+{
+    const rf_status_t live = rf_link_status();
+    if (!group || group > GROUP_COUNT || !live.ready || live.firing || live.burst_running) return false;
+    const rf_job_t job = {.type = JOB_MODIFIER, .group = group, .property_key = key, .property_value = value};
+    return post(&job);
 }
 
 void rf_link_set_id(uint8_t radio_id)

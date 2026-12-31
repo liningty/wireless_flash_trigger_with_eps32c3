@@ -60,7 +60,7 @@ def header(c, channel="CH14", home=True):
     if not home:
         c.button(176, 10, 52, 26, 14, "返回", CARD, MUTED)
         return
-    c.text(12, 8, 22, "神牛引闪", WHITE)
+    c.text(12, 8, 22, "牛牛引闪", WHITE)
     c.button(116, 10, 64, 26, 14, channel, CARD, MINT)
     c.button(186, 10, 42, 26, 14, "设置", CARD, MUTED)
 

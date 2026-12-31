@@ -9,6 +9,7 @@
 #include "freertos/task.h"
 #include "hotshoe.h"
 #include "rf_link.h"
+#include "sdkconfig.h"
 #include "settings.h"
 #include "speaker.h"
 
@@ -40,12 +41,17 @@ static void status(void)
 {
     const settings_snapshot_t snapshot = settings_get();
     const rf_status_t rf = rf_link_status();
+#ifdef CONFIG_RF_HOTSHOE_MODULE
+    const unsigned hotshoe = 0;
+#else
+    const unsigned hotshoe = snapshot.values.hotshoe;
+#endif
     char id[4];
     snprintf(id, sizeof(id), "%02u", (unsigned)snapshot.values.radio_id);
     printf("SET ch=%u id=%s hotshoe=%u brightness=%u gap=%ums seq=%s burst=%u/%ums persistent=%u boot_apply=%u\n",
            (unsigned)snapshot.values.channel,
            snapshot.values.radio_id ? id : "OFF",
-           (unsigned)snapshot.values.hotshoe, (unsigned)snapshot.values.brightness,
+           hotshoe, (unsigned)snapshot.values.brightness,
            (unsigned)snapshot.values.sync_gap_ms,
            snapshot.values.full_sequence ? "full" : "fast",
            (unsigned)snapshot.values.burst_count,
@@ -68,8 +74,14 @@ static void status(void)
            rf.ready, rf.failed, (unsigned long)rf.fires, (unsigned long)rf.hotshoe_fires,
            (unsigned long)rf.dropped, (unsigned long)rf.last_latency_us, rf.error);
     printf("BUSY firing=%d burst=%d\n", rf.firing, rf.burst_running);
+    printf("TEST done=%lu group=%u ok=%d\n", (unsigned long)rf.console_tests,
+           (unsigned)rf.console_test_group, rf.console_test_ok);
+#ifdef CONFIG_RF_HOTSHOE_MODULE
+    puts("HS enabled=0 level=1");
+#else
     printf("HS enabled=%d level=%d (1=open, 0=camera contact closed)\n",
            hotshoe_get_enabled(), hotshoe_level());
+#endif
 }
 
 static bool save_current(const settings_t *next, const settings_snapshot_t *original)
@@ -92,6 +104,35 @@ static bool parse_long(const char *text, long *value)
     }
     *value = parsed;
     return true;
+}
+
+static void modifier_command(const char *line)
+{
+    char group, extra;
+    unsigned value;
+    const bool zoom = line[0] == 'Z';
+    const bool brightness = line[0] == 'L' && line[1] == 'E';
+    if (sscanf(line + (brightness ? 6 : 5), "%c %u %c", &group, &value, &extra) != 2 ||
+        group < 'A' || group > 'F') {
+        puts("use ZOOM A-F mm, LAMP A-F 0|1 or LEVEL A-F 1..10");
+        return;
+    }
+    if (zoom) {
+        bool supported = false;
+        for (unsigned i = 0; i < ZOOM_STEP_COUNT; ++i) {
+            if (value == settings_zoom_steps[i]) supported = true;
+        }
+        if (!supported) {
+            puts("unsupported zoom");
+            return;
+        }
+    } else if (brightness ? value < 1 || value > 10 : value > 1) {
+        puts("unsupported lamp level");
+        return;
+    }
+    const uint8_t key = zoom ? 0xb2 : brightness ? 0xd1 : 0xd3;
+    const uint8_t data = brightness ? value * 10 : value;
+    puts(rf_link_set_modifier(group - 'A' + 1, key, data) ? "modifier queued" : "modifier not queued");
 }
 
 static int parse_scope(const char *text)
@@ -141,11 +182,18 @@ static void handle(char *line)
         return;
     }
     if (strcmp(line, "SYNC") == 0) {
+#ifdef CONFIG_RF_HOTSHOE_MODULE
+        puts("unsupported: no hotshoe input in RF module mode");
+#else
         hotshoe_simulate();
         puts("simulated camera sync");
+#endif
         return;
     }
     if (strncmp(line, "BEEP", 4) == 0) {
+#ifdef CONFIG_RF_HOTSHOE_MODULE
+        puts("unsupported: no speaker in RF module mode");
+#else
         if (strcmp(line + 4, " LONG") == 0) {
             speaker_notify_pattern(1, true);
             puts("long beep queued");
@@ -158,6 +206,7 @@ static void handle(char *line)
             speaker_notify_pattern((uint8_t)count, false);
             printf("beep %ld queued\n", count);
         }
+#endif
         return;
     }
     if (strcmp(line, "STOP") == 0) {
@@ -173,11 +222,69 @@ static void handle(char *line)
         puts("FIRE [ALL|A-F] | TESTGROUP ALL|A-F | SYNC | STATUS | HS ON|OFF | CH n | ID 0-99 | "
              "GAP n | SEQ FAST|FULL | POWER A-F 1/128 | MODE A-F M|TTL|OFF|MULTI | "
              "MODEL A-F GENERIC|V860II|AD200PRO|AD200PROII | MULTI A-F 1/128 3 5 | "
-             "BEEP 1-6|LONG | BURST n ms | STOP");
+             "BEEP 1-6|LONG | BURST n ms | STOP | PRESET SAVE|LOAD 1-6 | RATIO +/- | "
+             "ZOOM A-F mm | LAMP A-F 0|1 | LEVEL A-F 1..10");
+        return;
+    }
+    if (strncmp(line, "ZOOM ", 5) == 0 || strncmp(line, "LAMP ", 5) == 0 || strncmp(line, "LEVEL ", 6) == 0) {
+        modifier_command(line);
         return;
     }
     const settings_snapshot_t snapshot = settings_get();
     settings_t next = snapshot.values;
+    if (strncmp(line, "PRESET ", 7) == 0 || strncmp(line, "RATIO ", 6) == 0) {
+        const bool preset = line[0] == 'P';
+        char operation[5], extra;
+        unsigned slot = 0;
+        uint8_t mask = 0;
+        if (preset) {
+            if (sscanf(line + 7, "%4s %u %c", operation, &slot, &extra) != 2 ||
+                slot < 1 || slot > LIGHTING_PRESET_COUNT) {
+                puts("use PRESET SAVE|LOAD 1-6");
+                return;
+            }
+            if (strcmp(operation, "SAVE") == 0) {
+                if (settings_store_lighting(slot - 1) == ESP_OK) puts("preset saved");
+                else puts("save failed: preset storage");
+                return;
+            }
+            if (strcmp(operation, "LOAD") != 0) {
+                puts("use PRESET SAVE|LOAD 1-6");
+                return;
+            }
+            if (settings_read_lighting(slot - 1, &next) != ESP_OK) {
+                puts("preset empty");
+                return;
+            }
+            mask = (1u << GROUP_COUNT) - 1;
+        } else {
+            const int attenuation_step = strcmp(line + 6, "+") == 0 ? -10 :
+                                         strcmp(line + 6, "-") == 0 ? 10 : 0;
+            if (!attenuation_step) {
+                puts("use RATIO +/-");
+                return;
+            }
+            if (!settings_shift_manual(&next, attenuation_step)) {
+                puts("ratio limit");
+                return;
+            }
+            for (unsigned i = 0; i < GROUP_COUNT; ++i) {
+                if (next.groups[i].mode == GROUP_MODE_M) mask |= 1u << i;
+            }
+        }
+        const rf_status_t rf = rf_link_status();
+        if (!rf.ready || rf.firing || rf.burst_running) {
+            puts("lighting not queued");
+            return;
+        }
+        if (!save_current(&next, &snapshot)) return;
+        if (!rf_link_apply_groups(mask)) {
+            puts("lighting saved, RF not queued");
+        } else {
+            puts(preset ? "preset loaded" : "ratio updated");
+        }
+        return;
+    }
     if (strncmp(line, "TESTGROUP ", 10) == 0) {
         const int scope = parse_scope(line + 10);
         if (scope < 0) {
@@ -225,6 +332,9 @@ static void handle(char *line)
         return;
     }
     if (strncmp(line, "HS ", 3) == 0) {
+#ifdef CONFIG_RF_HOTSHOE_MODULE
+        puts("unsupported: no hotshoe input in RF module mode");
+#else
         next.hotshoe = strcmp(line + 3, "ON") == 0 ? 1 : strcmp(line + 3, "OFF") == 0 ? 0 : 2;
         if (next.hotshoe > 1) {
             puts("use HS ON or HS OFF");
@@ -233,6 +343,7 @@ static void handle(char *line)
         if (!save_current(&next, &snapshot)) return;
         hotshoe_set_enabled(next.hotshoe != 0);
         printf("hotshoe %s\n", next.hotshoe ? "on" : "off");
+#endif
         return;
     }
     if (strncmp(line, "ID ", 3) == 0) {

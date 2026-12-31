@@ -15,10 +15,26 @@ static unsigned char previous[28];
 static size_t previous_size;
 static bool has_profile;
 static bool fail_commit;
+static settings_t presets[LIGHTING_PRESET_COUNT];
+static bool has_preset[LIGHTING_PRESET_COUNT];
+
+static int preset_slot(const char *key)
+{
+    if (strncmp(key, "lighting_", 9) != 0 || key[9] < '1' ||
+        key[9] >= '1' + LIGHTING_PRESET_COUNT || key[10]) return -1;
+    return key[9] - '1';
+}
 
 esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *out, size_t *size)
 {
     (void)handle;
+    const int slot = preset_slot(key);
+    if (slot >= 0) {
+        if (!has_preset[slot] || *size < sizeof(presets[slot])) return ESP_FAIL;
+        memcpy(out, &presets[slot], sizeof(presets[slot]));
+        *size = sizeof(presets[slot]);
+        return ESP_OK;
+    }
     const bool v3 = strcmp(key, "profile_v3") == 0;
     const bool v2 = strcmp(key, "profile_v2") == 0;
     if (v3 && !has_profile) return ESP_FAIL;
@@ -32,6 +48,15 @@ esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *out, size_t *
 esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *value, size_t length)
 {
     (void)handle;
+    const int slot = preset_slot(key);
+    if (slot >= 0) {
+        assert(length == sizeof(presets[slot]));
+        if (!fail_commit) {
+            memcpy(&presets[slot], value, length);
+            has_preset[slot] = true;
+        }
+        return ESP_OK;
+    }
     assert(strcmp(key, "profile_v3") == 0 && length == sizeof(stored));
     if (!fail_commit) {
         memcpy(stored, value, length);
@@ -114,6 +139,47 @@ static int test_iq(void *context, uint32_t sample, int i, int q)
         }
     }
     return 0;
+}
+
+static void check_lighting(void)
+{
+    const settings_snapshot_t before = settings_get();
+    settings_t draft = before.values;
+    draft.radio_id = 32;
+    draft.channel = 22;
+    draft.test_group = 3;
+    memset(draft.groups, 0, sizeof(draft.groups));
+    assert(settings_read_lighting(5, &draft) == ESP_FAIL);
+    assert(settings_store_lighting(5) == ESP_OK);
+    assert(settings_read_lighting(5, &draft) == ESP_OK);
+    assert(draft.channel == 22 && draft.radio_id == 32 && draft.test_group == 3);
+    assert(memcmp(draft.groups, before.values.groups, sizeof(draft.groups)) == 0);
+    assert(memcmp(draft.receivers, before.values.receivers, sizeof(draft.receivers)) == 0);
+    assert(draft.multi.hz == before.values.multi.hz);
+    assert(settings_store_lighting(LIGHTING_PRESET_COUNT) == ESP_ERR_INVALID_ARG);
+    assert(settings_shift_manual(&draft, 10));
+    assert(draft.groups[0].level == 70 && draft.groups[1].mode == GROUP_MODE_MULTI);
+    const settings_t limit = draft;
+    assert(!settings_shift_manual(&draft, 10));
+    assert(memcmp(&draft, &limit, sizeof(draft)) == 0);
+    assert(settings_shift_manual(&draft, -10));
+    assert(draft.groups[0].level == before.values.groups[0].level);
+
+    ui_model_t panel = {.remote_panel = true, .page = PAGE_GROUP};
+    assert(ui_view_touch(&panel, 34, 22).action == ACT_GROUP_NEXT);
+    panel.page = PAGE_SETTINGS;
+    assert(ui_view_touch(&panel, 175, 297).action == ACT_LIGHTING_OPEN);
+    panel.page = PAGE_LIGHTING;
+    const ui_event_t sixth = ui_view_touch(&panel, 193, 115);
+    assert(sixth.action == ACT_LIGHTING_SLOT && sixth.arg == 5);
+    assert(ui_view_touch(&panel, 65, 165).action == ACT_PRESET_SAVE);
+    assert(ui_view_touch(&panel, 175, 165).action == ACT_PRESET_LOAD);
+    assert(ui_view_touch(&panel, 65, 247).arg == -1);
+    assert(ui_view_touch(&panel, 175, 247).arg == 1);
+    assert(ui_view_touch(&panel, 120, 25).action == ACT_LAMP_OPEN);
+    panel.page = PAGE_LAMP;
+    const ui_event_t zoom = ui_view_touch(&panel, 122, 283);
+    assert(zoom.action == ACT_ZOOM_SET && zoom.arg == 200);
 }
 
 static void check_frame(godox_property_t property, uint8_t address, uint8_t key, uint8_t value)
@@ -237,6 +303,10 @@ int main(void)
     check_radio();
     check_short_frame();
     check_ui();
+    check_lighting();
     check_receivers();
-    puts("v1/v2 migration, receiver profiles, Multi frames and touchscreen controls passed");
+    check_frame((godox_property_t){2, 0xb2, 105}, 0x0b, 0xb2, 105);
+    check_frame((godox_property_t){2, 0xd3, 1}, 0x0b, 0xd3, 1);
+    check_frame((godox_property_t){2, 0xd1, 50}, 0x0b, 0xd1, 50);
+    puts("Profile migration, RF frames, touchscreen controls and lighting presets passed");
 }

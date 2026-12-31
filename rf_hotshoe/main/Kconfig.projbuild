@@ -1,0 +1,10 @@
+menu "RF hotshoe hardware"
+
+    config RF_HOTSHOE_MODULE
+        bool "Use as a UART-controlled RF module"
+        default n
+        help
+            Skip the LCD, speaker and hot-shoe GPIO setup specific to
+            the original development board. UART commands retain RF control.
+
+endmenu

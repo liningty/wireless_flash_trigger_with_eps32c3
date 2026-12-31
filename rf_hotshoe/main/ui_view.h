@@ -7,6 +7,7 @@
 #include "settings.h"
 
 enum { UI_WIDTH = 240, UI_HEIGHT = 320, UI_STRIP = 16 };
+enum { UI_SPLASH_WIDTH = 196, UI_SPLASH_HEIGHT = 226 };
 
 typedef enum {
     PAGE_HOME,
@@ -19,7 +20,19 @@ typedef enum {
     PAGE_TEST_SCOPE,
     PAGE_ID,
     PAGE_RECEIVER,
+    PAGE_LIGHTING,
+    PAGE_LAMP,
 } ui_page_t;
+
+typedef enum {
+    UI_TEST_NONE,
+    UI_TEST_SENT,
+    UI_TEST_QUEUED,
+    UI_TEST_FIRED,
+    UI_TEST_REJECTED,
+    UI_TEST_FAILED,
+    UI_TEST_UNKNOWN,
+} ui_test_state_t;
 
 typedef struct {
     settings_t settings;
@@ -41,6 +54,10 @@ typedef struct {
     bool knob_edit;
     uint8_t knob_level;
     uint8_t knob_channel;
+    uint8_t lighting_slot;
+    uint8_t lamp_level;
+    uint8_t test_scope;
+    ui_test_state_t test_state;
     int supply_mv;
 } ui_model_t;
 
@@ -84,6 +101,17 @@ typedef enum {
     ACT_ID_CONFIRM,
     ACT_RECEIVER_OPEN,
     ACT_RECEIVER_SET,
+    ACT_GROUP_NEXT,
+    ACT_LIGHTING_OPEN,
+    ACT_LIGHTING_SLOT,
+    ACT_PRESET_SAVE,
+    ACT_PRESET_LOAD,
+    ACT_RATIO_STEP,
+    ACT_LAMP_OPEN,
+    ACT_LAMP_SWITCH,
+    ACT_LAMP_LEVEL,
+    ACT_LAMP_APPLY,
+    ACT_ZOOM_SET,
 } ui_action_t;
 
 typedef struct {
@@ -91,7 +119,9 @@ typedef struct {
     int arg;
 } ui_event_t;
 
+uint16_t ui_view_background(bool remote_panel);
 void ui_render_strip(const ui_model_t *model, int top, uint16_t *pixels);
 void ui_render_splash(int top, uint16_t *pixels);
+void ui_render_panel_splash(int top, uint16_t *pixels, const uint8_t *artwork);
 ui_event_t ui_view_touch(const ui_model_t *model, int x, int y);
 ui_event_t ui_view_gesture(const ui_model_t *model, int x0, int y0, int x1, int y1);

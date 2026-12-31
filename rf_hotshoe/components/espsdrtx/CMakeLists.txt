@@ -12,6 +12,9 @@ set(espsdrtx_srcs "src/espsdrtx.c" "src/espsdrtx_mod.c" "src/espsdrtx_tables.c"
                   ${port_srcs})
 set(espsdrtx_requires esp_wifi esp_event)
 set(espsdrtx_priv_requires esp_phy heap)
+if(IDF_VERSION_MAJOR GREATER_EQUAL 6)
+    list(APPEND espsdrtx_priv_requires esp_hal_wdt)
+endif()
 
 # A port may add a port.cmake, included here, which may append to
 # espsdrtx_srcs, espsdrtx_requires and espsdrtx_priv_requires (e.g. the

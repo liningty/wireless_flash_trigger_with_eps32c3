@@ -9,6 +9,8 @@
  * 0 = 1/1, 10 = 1/2, ... 70 = 1/128, 80 = 1/256, 90 = 1/512. */
 enum {
     GROUP_COUNT = 6,
+    LIGHTING_PRESET_COUNT = 6,
+    ZOOM_STEP_COUNT = 11,
     GROUP_MODE_OFF = 0,
     GROUP_MODE_M = 1,
     GROUP_MODE_TTL = 2,
@@ -65,6 +67,10 @@ void settings_defaults(settings_t *out);
 esp_err_t settings_init(void);
 settings_snapshot_t settings_get(void);
 esp_err_t settings_save(const settings_t *next, uint32_t expected_revision);
+esp_err_t settings_store_lighting(unsigned slot);
+esp_err_t settings_read_lighting(unsigned slot, settings_t *next);
+bool settings_shift_manual(settings_t *profile, int attenuation_step);
+extern const uint8_t settings_zoom_steps[ZOOM_STEP_COUNT];
 
 const char *settings_receiver_name(receiver_model_t receiver);
 uint8_t settings_receiver_power_limit(receiver_model_t receiver);

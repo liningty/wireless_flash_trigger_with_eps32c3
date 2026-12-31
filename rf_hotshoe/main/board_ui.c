@@ -9,6 +9,7 @@
 #include "driver/ledc.h"
 #include "driver/spi_master.h"
 #include "esp_heap_caps.h"
+#include "esp_idf_version.h"
 #include "esp_check.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
@@ -622,7 +623,11 @@ esp_err_t board_ui_start(void)
                         TAG, "LCD I/O init");
     const esp_lcd_panel_dev_config_t panel = {
         .reset_gpio_num = -1,
+#if ESP_IDF_VERSION_MAJOR >= 6
+        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
+#else
         .rgb_endian = LCD_RGB_ENDIAN_RGB,
+#endif
         .bits_per_pixel = 16,
     };
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_st7789(io, &panel, &lcd), TAG, "ST7789 init");

@@ -8,6 +8,11 @@ typedef enum {
     RADIO_REJECTED,
     RADIO_TIMEOUT,
     RADIO_QUEUED_FIRE,
+    RADIO_PRESET_EMPTY,
+    RADIO_RATIO_LIMIT,
+    RADIO_LIGHTING_NOT_SENT,
+    RADIO_PRESET_SAVED,
+    RADIO_LIGHTING_QUEUED,
 } radio_feedback_t;
 
 void radio_init(void);
